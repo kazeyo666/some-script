@@ -180,7 +180,7 @@ probe_sni_ms() {
 }
 
 auto_select_sni() {
-    info "正在从非大厂候选列表实测本机最快的 TLSv1.3 SNI..."
+    info "正在从非大厂候选列表实测本机最快的 TLSv1.3 SNI..." >&2
     local best_host="" best_ms=999999 ms
     for h in "${CANDIDATE_SNIS[@]}"; do
         if ms=$(probe_sni_ms "$h"); then
@@ -1169,7 +1169,7 @@ probe_sni_ms() {
 }
 
 auto_select_sni() {
-    info "正在实测非大厂候选 SNI..."
+    info "正在实测非大厂候选 SNI..." >&2
     local best_host="" best_ms=999999 ms
     for h in "${CANDIDATE_SNIS[@]}"; do
         if ms=$(probe_sni_ms "$h"); then
