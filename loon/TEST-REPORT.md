@@ -1,6 +1,12 @@
-# v0.5.0 验证报告
+# v0.6.0 验证报告
 
 **范围为 Node.js v22.22.1 的 VM 模拟和静态检查。没有接入真实 Loon、真实密钥或模型服务。**
+
+## 0.6.0 状态核验与手动撤销
+
+基线 59 项通过，新增 11 项 Mock 测试。覆盖回读与接口返回不一致、模式变化、撤销时原节点缺失、重复调用、有效期、无变更、逆序恢复、撤销记录写入失败及回滚异常。两处旧测试的只读固定状态改为能反映模拟写入的状态；仍保留独立的读回不一致用例。
+
+真机未验收。请使用可恢复的测试配置，记录原节点后先单独切换节点，再使用 undo 恢复，分别核对 Loon 界面。另测运行模式和混合方案。需确认不同 build 的同步写入可见性、撤销记录跨执行读取及实际失败恢复。脚本仅核验公开 API 返回的值。
 
 ## 0.5.0 配置分析与规则生成
 
@@ -71,7 +77,7 @@ SHA-256 为 `020732b9fb70992a48dee8cf651a96828c64970c92287b3e0128b8e96e886600`�
 
 ## 最终模拟结果
 
-运行 `node tests/p0.test.js`，59 项通过，0 项失败。以下为测试程序输出摘录。
+运行 `node tests/p0.test.js`，70 项通过，0 项失败。以下为测试程序输出摘录。
 
 ```text
 ok 1 - Test body identical for empty, nonempty, delimiter and long Message
@@ -133,7 +139,18 @@ ok 56 - non-rule replacement yields copyable segment only and preserves whitespa
 ok 57 - recent chat still displays previously generated config snippets
 ok 58 - lowercase rule section and local comments remain intact without sending comments to AI
 ok 59 - local policy check identifies unknown targets and respects pasted groups
-# tests 59
-# pass 59
+ok 60 - verified changes show before/after and undo once in reverse, without HTTP
+ok 61 - true from setter with stale state is not success and reverts earlier changes
+ok 62 - refuse mode drift before apply and before undo, no partial writes
+ok 63 - undo refuses a missing original option, a manual selection or an expired record
+ok 64 - only latest actual change can be undone and no-op does not erase it
+ok 65 - failed undo restores pre-undo state and reports rollback verification failures
+ok 66 - undo avoids double execution on repeated callbacks, preserves an independent pending plan
+ok 67 - undo supports object options when live selection matches, requires original only once
+ok 68 - never overwrite third-party values during rollback and invalidate obsolete undo
+ok 69 - undo record write error is reported and never presented as undoable
+ok 70 - a failed setter that changed state is also rolled back and verified
+# tests 70
+# pass 70
 # fail 0
 ```
