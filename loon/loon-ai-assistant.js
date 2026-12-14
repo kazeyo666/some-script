@@ -9,7 +9,7 @@
   var MAX_EDIT_LENGTH = 12000;
 
   var T = {
-    title: "Loon AI Assistant",
+    title: "Loon AI Assistant v" + VERSION,
     needConfig: "请先在插件参数中填写 API Base URL 和 Model。API Key 可按服务商要求填写。",
     needMessage: "请先填写消息内容，再运行 AI 对话。",
     badEndpoint: "API Base URL 必须是有效的 http:// 或 https:// 地址。",
