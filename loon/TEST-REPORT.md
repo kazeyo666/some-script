@@ -1,6 +1,12 @@
-# v0.3.2 验证报告
+# v0.3.3 验证报告
 
 **范围为 Node.js v22.22.1 的 VM 模拟和静态检查。没有接入真实 Loon、真实密钥或模型服务。**
+
+## 0.3.3 策略对比
+
+根据用户提供的实际报告构建模拟数据，使用合成名称模拟 12 个内置节点、1 个组、11 个选项和 3 个映射。已选项不在候选列表是设备观测。测试中设置的映射冲突和已选项属于内置节点是模拟条件，实际原因仍待验证。
+
+覆盖编号与名称遮蔽、仅映射键、非字符串与空白差异、敏感标签过滤、异步超时和重复回调、模型指定无效目标、确认前选择或映射变化。设备上请重新运行 inspect，对照 getSelectedPolicy、policy_select 和 getSubPolicies 三行，再用只读对话验证候选列表。真实节点切换与回滚仅在可恢复环境中人工确认后验证。
 
 ## 通知复制
 
@@ -47,7 +53,7 @@ SHA-256 为 `020732b9fb70992a48dee8cf651a96828c64970c92287b3e0128b8e96e886600`�
 
 ## 最终模拟结果
 
-运行 `node tests/p0.test.js`，29 项通过，0 项失败。以下为测试程序输出摘录。
+运行 `node tests/p0.test.js`，36 项通过，0 项失败。以下为测试程序输出摘录。
 
 ```text
 ok 1 - Test body identical for empty, nonempty, delimiter and long Message
@@ -79,7 +85,14 @@ ok 26 - inspect reports structure and group counts locally, with no credentials 
 ok 27 - inspect distinguishes API failure, empty object, and per-group failure
 ok 28 - inspect handles missing and late callbacks without double completion
 ok 29 - inspect keeps the report visible if notification posting fails
-# tests 29
-# pass 29
+ok 30 - one group, eleven options, selected outside list, three mappings
+ok 31 - near matches are diagnostic only and mixed option types are not serialized
+ok 32 - chat waits for group callbacks and sends only one request after timeout
+ok 33 - reject conflicting mapping, unknown target and changed selection after confirmation preview
+ok 34 - only an exact validated target can be applied, even if mapping changes
+ok 35 - selection stays exact when model supplies a padded name
+ok 36 - chat excludes private links, SSID aliases, raw proxy definitions and credential labels
+# tests 36
+# pass 36
 # fail 0
 ```

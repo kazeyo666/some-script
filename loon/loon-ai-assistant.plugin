@@ -1,5 +1,5 @@
-#!name = Loon AI Assistant v0.3.2
-#!desc = 保存后在仪表长按节点。选「AI 工具」运行所选操作，选「AI 对话」发送消息、历史和配置摘要给所填服务商。inspect 在本机检查配置，请立即返回主屏幕，5 秒后点击通知复制报告。仅在核对方案后选择 apply 并运行工具，随后改回 diagnose。
+#!name = Loon AI Assistant v0.3.3
+#!desc = 保存后在仪表长按节点。选「AI 工具」运行所选操作，选「AI 对话」发送消息、历史、策略组与可选节点名称等配置摘要给所填服务商。inspect 在本机比对脱敏策略和选项，请立即返回主屏幕，5 秒后点击通知复制报告。仅在核对方案后选择 apply 并运行工具，随后改回 diagnose。
 #!author = kazeyo666
 #!homepage = https://github.com/kazeyo666/some-script/tree/main/loon
 #!icon = https://github.githubassets.com/images/icons/emoji/unicode/1f916.png
@@ -18,5 +18,5 @@ chat_action = select,"chat","off",type=string,tag=对话开关,desc=选择 off �
 message = input,"",type=string,tag=消息,desc=例如「帮我分析当前策略组的选择」
 
 [Script]
-generic script-path=https://cdn.jsdelivr.net/gh/kazeyo666/some-script@dc939196fd8020680914bc62e1aca2576501ba4a/loon/loon-ai-assistant.js, argument={api_base,api_key,model,api_node,api_timeout,api_headers,api_auth,api_alpn,ops_action}, timeout=300, tag=AI 工具
-generic script-path=https://cdn.jsdelivr.net/gh/kazeyo666/some-script@dc939196fd8020680914bc62e1aca2576501ba4a/loon/loon-ai-assistant.js, argument={api_base,api_key,model,api_node,api_timeout,api_headers,api_auth,api_alpn,chat_action,message}, timeout=300, tag=AI 对话
+generic script-path=https://cdn.jsdelivr.net/gh/kazeyo666/some-script@df55cd3aabbd07cdedd0227d717f7b37e5fbc8ba/loon/loon-ai-assistant.js, argument={api_base,api_key,model,api_node,api_timeout,api_headers,api_auth,api_alpn,ops_action}, timeout=300, tag=AI 工具
+generic script-path=https://cdn.jsdelivr.net/gh/kazeyo666/some-script@df55cd3aabbd07cdedd0227d717f7b37e5fbc8ba/loon/loon-ai-assistant.js, argument={api_base,api_key,model,api_node,api_timeout,api_headers,api_auth,api_alpn,chat_action,message}, timeout=300, tag=AI 对话
