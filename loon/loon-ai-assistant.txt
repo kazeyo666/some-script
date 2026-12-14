@@ -3,7 +3,7 @@
 
   var STORE_HISTORY = "loon_ai_assistant_history_v1";
   var STORE_PENDING = "loon_ai_assistant_pending_v1";
-  var VERSION = "0.3.1";
+  var VERSION = "0.3.2";
   var MAX_HISTORY_MESSAGES = 16;
   var MAX_MESSAGE_LENGTH = 6000;
   var MAX_EDIT_LENGTH = 12000;
@@ -68,23 +68,22 @@
   function finish(title, content, copyText) {
     content = redact(content);
     var inspect = action === "inspect" && !!copyText;
-    var posted = false;
+    var hint = "通知不可用，当前运行环境没有提供通知接口。";
     if (copyText) copyText = redact(copyText);
     try {
       if (copyText && typeof $notification !== "undefined" && $notification.post) {
-        $notification.post(
-          T.title,
-          title,
-          inspect ? "点击复制完整检查报告" : "点击通知复制生成的配置文本",
-          { clipboard: copyText }
-        );
-        posted = true;
+        if (inspect) {
+          $notification.post(T.title, "配置检查", "点击复制完整检查报告", { clipboard: copyText }, 5000);
+          hint = "已请求 5 秒后通知。请立即返回主屏幕，点击 Loon 通知复制报告。";
+        } else {
+          $notification.post(T.title, title, "点击通知复制生成的配置文本", { clipboard: copyText });
+        }
       }
     } catch (notifyError) {
+      hint = "通知调用失败，报告仍可在下方查看。";
       console.log("Notification failed");
     }
     if (inspect) {
-      var hint = posted ? "点击 Loon 通知复制完整报告。未看到通知？请检查系统通知权限。" : "通知不可用，请检查 Loon 通知权限。";
       content = hint + "\n\n" + content;
     }
     $done({ title: title, content: content });

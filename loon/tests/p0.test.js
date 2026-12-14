@@ -219,7 +219,9 @@ test('inspect reports structure and group counts locally, with no credentials or
   assert.doesNotMatch(JSON.stringify([out,r.logs,r.notifications]),/private|secret-123/)
   assert.deepEqual([r.requests,r.changes],[[],[]])
   assert.equal(r.notifications.length,1)
-  const [,,hint,attachment]=r.notifications[0]
+  const [,,hint,attachment,delay]=r.notifications[0]
+  assert.equal(delay,5000)
+  assert.match(out.content,/5 秒.*主屏幕/)
   assert.match(hint,/复制.*报告/)
   assert.match(out.content,/点击.*通知/)
   assert.equal(attachment.clipboard,out.content.slice(out.content.indexOf('getConfig')))
@@ -264,7 +266,8 @@ test('inspect keeps the report visible if notification posting fails',()=>{
     require('node:vm').runInNewContext(js,{$argument:{ops_action:'inspect'},
       $config:{getConfig:()=>'{"rules":[]}'},$notification:notify,$done:r=>results.push(r)})
     assert.equal(results.length,1)
-    assert.match(results[0].content,/通知不可用/)
+    assert.match(results[0].content,/通知不可用|通知调用失败/)
+    assert.doesNotMatch(results[0].content,/主屏幕/)
     assert.match(results[0].content,/rules: array\(0\)/)
   }
 })
