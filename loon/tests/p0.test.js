@@ -13,7 +13,8 @@ test('Test body identical for empty, nonempty, delimiter and long Message',()=>{
   }
   console.log('Test body x4:',r.requests[0].body)
 })
-test('two Generic entries with disjoint selectors',()=>{
+test('two object-argument entries with disjoint selectors and one local history entry',()=>{
+  assert.equal(plugin.match(/^generic /gm).length,3)
   assert.equal(entries.length,2)
   const ops=entries.find(e=>e.includes('ops_action'))
   const chat=entries.find(e=>e.includes('chat_action'))
@@ -183,7 +184,7 @@ test('disabled chat and missing target perform no operations',()=>{
 test('all operations isolated at manifest boundary and script URL pinned',()=>{
   const generic=plugin.split('\n').filter(line=>line.startsWith('generic '))
   const urls=generic.map(line=>line.match(/script-path=([^,]+)/)[1])
-  assert.equal(urls[0],urls[1])
+  assert.equal(new Set(urls).size,1)
   assert.match(urls[0],/@[0-9a-f]{40}\/loon\/loon-ai-assistant\.js$/)
   assert(plugin.includes('v'+js.match(/var VERSION = "([^"]+)"/)[1]))
   for(const action of ['diagnose','test','apply','discard','clear_history']){
@@ -403,4 +404,84 @@ test('object target disappearing or duplicated before apply blocks mutation',()=
     r.config.getSubPolicies=(_,cb)=>cb(JSON.stringify(after))
     r.invoke('apply'); assert.deepEqual(r.changes,[])
   }
+})
+
+test('chat popup copies the whole sanitized answer immediately without exposing text on lock screen',()=>{
+  const r=runtime()
+  const reply='第一行\n第二行 secret-123'
+  const out=chat(r,JSON.stringify({reply,notes:['确认细节']}))
+  assert.match(out.content,/第一行\n第二行/)
+  assert.match(out.content,/点击.*通知/)
+  assert.doesNotMatch(out.content,/本次没有生成|secret-123/)
+  assert.equal(r.notifications.length,1)
+  const [title,subtitle,hint,attachment,delay]=r.notifications[0]
+  assert.equal(delay,undefined)
+  assert.doesNotMatch([title,subtitle,hint].join(''),/第一行|secret-123/)
+  assert.match(attachment.clipboard,/第一行\n第二行.*已隐藏[\s\S]*确认细节/)
+  assert.doesNotMatch(attachment.clipboard,/点击.*通知|secret-123/)
+})
+test('config and complete reply have separate clipboard actions, confirmation stays manual',()=>{
+  const r=runtime()
+  const out=chat(r,JSON.stringify({...JSON.parse(plan),config_edits:[{section:'Rule',text:'DOMAIN,a.com,DIRECT'}]}))
+  assert.equal(r.notifications.length,2)
+  assert.equal(r.notifications[0][3].clipboard,'[Rule]\nDOMAIN,a.com,DIRECT')
+  assert.match(r.notifications[1][3].clipboard,/ok[\s\S]*切换策略组[\s\S]*DOMAIN,a.com,DIRECT/)
+  assert.match(out.content,/apply/)
+  assert.equal(out.content.split('apply').length,2)
+  assert.deepEqual(r.changes,[])
+})
+test('recent conversation opens locally, newest first, copying only latest reply',()=>{
+  const r=runtime()
+  assert.match(plugin,/argument="history".*tag=最近对话/)
+  assert.match(r.run('history').content,/暂无/)
+  chat(r,'{"reply":"first"}');chat(r,'{"reply":"second"}')
+  const before=JSON.stringify(r.store)
+  const out=r.run('history')
+  assert(out.content.indexOf('second')>=0 && out.content.indexOf('second')<out.content.indexOf('first'))
+  assert.doesNotMatch(out.content,/config_edits|"reply":/)
+  assert.equal(r.notifications.at(-1)[3].clipboard,'second')
+  assert.equal(JSON.stringify(r.store),before); assert.equal(r.requests.length,2)
+  r.invoke('clear_history'); assert.match(r.run('history').content,/暂无/)
+})
+test('quick questions ignore Message and cannot stage edits or overwrite pending actions',()=>{
+  for (const mode of ['节点清单','策略检查']){
+    const r=runtime()
+    chat(r)
+    const before=r.store.loon_ai_assistant_pending_v1
+    const out=r.run({...defaults,chat_action:mode,get message(){throw Error('read Message')}},{content:plan})
+    assert.equal(r.requests.length,2)
+    assert.match(JSON.parse(r.requests[1].body).messages.at(-1).content,/只读/)
+    assert.equal(r.store.loon_ai_assistant_pending_v1,before)
+    assert.doesNotMatch(out.content,/apply/)
+    assert.deepEqual(r.changes,[])
+  }
+})
+test('chat notification failure keeps popup and never resends a request',()=>{
+  const results=[]
+  let sends=0
+  require('node:vm').runInNewContext(js,{$argument:{...defaults,chat_action:'chat',message:'hi'},
+    $notification:{post(){throw Error('denied')}},
+    $persistentStore:{read:()=>null,write:()=>true},
+    $httpClient:{post:(_,cb)=>{sends++;cb(null,{status:200},JSON.stringify({choices:[{message:{content:'{"reply":"visible"}'}}]}))}},
+    $done:r=>results.push(r)})
+  assert.equal(results.length,1); assert.equal(sends,1)
+  assert.match(results[0].content,/通知调用失败/); assert.match(results[0].content,/visible/)
+})
+test('history labels old actions as historical and retains a readable long-answer preview',()=>{
+  const r=runtime()
+  chat(r); r.invoke('discard')
+  const past=r.run('history')
+  assert.doesNotMatch(past.content,/待确认的可执行操作|apply/)
+  assert.match(past.content,/切换策略组/)
+  const long='长回复'.repeat(3000)
+  chat(r,JSON.stringify({reply:long}))
+  assert.equal(r.notifications.at(-1)[3].clipboard,long)
+  assert.match(r.run('history').content,/长回复.*已截断/)
+})
+test('plain reply is copyable and cannot be mistaken for an executable plan',()=>{
+  const r=runtime()
+  const out=chat(r,'plain text')
+  assert.equal(r.notifications[0][3].clipboard,'plain text')
+  assert.match(out.content,/未创建/)
+  assert(!r.store.loon_ai_assistant_pending_v1)
 })
