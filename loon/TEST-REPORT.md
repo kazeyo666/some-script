@@ -1,6 +1,12 @@
-# v0.3.3 验证报告
+# v0.3.4 验证报告
 
 **范围为 Node.js v22.22.1 的 VM 模拟和静态检查。没有接入真实 Loon、真实密钥或模型服务。**
+
+## 0.3.4 对象型子策略
+
+用户的 v0.3.3 真机报告中，两个选择来源编号一致，11 个候选均为对象。旧逻辑将字符串与对象直接比较，导致位置误报，且字符串筛选丢失所有对象。报告未提供对象内部字段。
+
+新增 Mock 用合成数据验证 11 个对象、多个候选字段布局、敏感属性不外发、未知与歧义字段、确认前目标消失或重名。未取得真实字段结构，需在设备上核对 inspect 返回的 object 字段、名称字段和当前选项位置。未在设备上切换节点。
 
 ## 0.3.3 策略对比
 
@@ -53,7 +59,7 @@ SHA-256 为 `020732b9fb70992a48dee8cf651a96828c64970c92287b3e0128b8e96e886600`�
 
 ## 最终模拟结果
 
-运行 `node tests/p0.test.js`，36 项通过，0 项失败。以下为测试程序输出摘录。
+运行 `node tests/p0.test.js`，39 项通过，0 项失败。以下为测试程序输出摘录。
 
 ```text
 ok 1 - Test body identical for empty, nonempty, delimiter and long Message
@@ -92,7 +98,10 @@ ok 33 - reject conflicting mapping, unknown target and changed selection after c
 ok 34 - only an exact validated target can be applied, even if mapping changes
 ok 35 - selection stays exact when model supplies a padded name
 ok 36 - chat excludes private links, SSID aliases, raw proxy definitions and credential labels
-# tests 36
-# pass 36
+ok 37 - 11 object policies use the field matching both selection sources, with no object payloads
+ok 38 - unknown or ambiguous policy fields are reported without guessing or exposing values
+ok 39 - object target disappearing or duplicated before apply blocks mutation
+# tests 39
+# pass 39
 # fail 0
 ```

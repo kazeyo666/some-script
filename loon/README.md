@@ -1,11 +1,11 @@
-# Loon AI Assistant v0.3.3
+# Loon AI Assistant v0.3.4
 
 在 Loon 中手动调用用户指定的 OpenAI 兼容 Chat Completions 服务。无需自建后端。当前为策略组诊断验证版，通过了 Node.js 模拟测试，尚待 Loon 真机验收。
 
 ## 安装与升级
 
 1. 在 Loon 插件中添加 [LPX 订阅](https://raw.githubusercontent.com/kazeyo666/some-script/main/loon/Loon-AI-Assistant.lpx)。也可以解压交付 ZIP 后导入 `Loon-AI-Assistant.lpx`。如已订阅同仓库 main 的 [旧 .plugin 地址](https://raw.githubusercontent.com/kazeyo666/some-script/main/loon/loon-ai-assistant.plugin)，更新即可。两者内容一致，只启用一个。固定旧提交的订阅需要换成 main。
-2. 确认名称为 **Loon AI Assistant v0.3.3**。两个入口都按提交号下载同一份 JS，首次加载需要能访问 jsDelivr。ZIP 内含脚本源码，`loon-ai-assistant.txt` 与 JS 相同，不能当插件安装。不要把整个 ZIP 当作 LPX。
+2. 确认名称为 **Loon AI Assistant v0.3.4**。两个入口都按提交号下载同一份 JS，首次加载需要能访问 jsDelivr。ZIP 内含脚本源码，`loon-ai-assistant.txt` 与 JS 相同，不能当插件安装。不要把整个 ZIP 当作 LPX。
 3. 确认 API 地址属于你信任的服务商，再填密钥、模型并保存。升级后重新检查参数，旧 action 不再参与调度。先用测试配置操作，避免与旧插件同时使用共享历史和待确认方案。
 4. 在仪表的所有节点中长按节点，查找「AI 工具」和「AI 对话」。入口位置、显示和重复 URL 加载行为需真机核对。保存参数本身不会发请求。
 
@@ -17,6 +17,10 @@
 - 报告列出 getConfig 返回的顶层字段。array(8) 表示 8 个数组元素，object(3) 表示 3 个直接子字段。顶层字段不展开原始内容，另列运行模式及策略对比。
 - 按 all_policy_groups 的顺序检查前 80 组。组号与选项从 1 开始。报告内相同名称用相同的 #编号 标记，普通名称最多显示首尾字符，编号不跨报告复用。5 秒后未返回的组标为超时。读取失败与成功返回空列表分开显示。
 - 字段缺失只说明这次调用没有返回该字段。不能据此断言配置里没有对应规则。分享截图前请先检查字段名称。
+
+### 候选项显示为 object 时
+
+先看报告里的「object 字段」和「名称字段」。脚本保留字符串选项。对对象选项，仅在一个受支持的名称字段与当前选择精确匹配时使用该字段。检查报告列出常规字段名和类型，名称继续用编号遮蔽，其他对象值不会加入对话摘要。无法确认时显示「未解析」，不代表当前选择在列表外。请保留这两行用于排查，不要分享原始节点对象。切换目标和原选择都必须唯一，确认后会重新解析候选列表。
 
 ### 查看「已选项不在列表中」
 
