@@ -485,3 +485,121 @@ test('plain reply is copyable and cannot be mistaken for an executable plan',()=
   assert.match(out.content,/未创建/)
   assert(!r.store.loon_ai_assistant_pending_v1)
 })
+
+const source='[Rule]\nDOMAIN,one.example,DIRECT\nDOMAIN,two.example,G\nFINAL,DIRECT'
+function preview(r,edits,original=source,extra={}) {
+  return r.invoke('chat',{chat_action:'规则生成',config_source:original,message:'按要求调整'},
+    {content:JSON.stringify({reply:'建议如下',config_edits:edits,...extra})})
+}
+const rule=(text,operation='append',before='')=>({section:'Rule',text,operation,before})
+test('local config analysis needs no credentials, detects duplicates, conflicts and format errors',()=>{
+  const r=runtime()
+  const out=r.invoke('chat',{chat_action:'配置分析',api_headers:'bad',api_key:'',model:'',
+    config_source:source+'\nDOMAIN, ONE.EXAMPLE, DIRECT\nDOMAIN,one.example,G\nDOMAIN,wrong\n[Host]\na.com = 127.0.0.1'})
+  assert.match(out.content,/重复.*2/)
+  assert.match(out.content,/冲突.*2/)
+  assert.match(out.content,/7.*格式/)
+  assert.match(out.content,/Host/)
+  assert.deepEqual([r.requests,r.store,r.changes],[[],{},[]])
+  assert.match(r.notifications[0][3].clipboard,/冲突/)
+})
+test('diff is derived from exact original lines, copied result preserves order and FINAL',()=>{
+  const r=runtime()
+  const out=preview(r,[rule('DOMAIN,one.example,G','replace','DOMAIN,one.example,DIRECT'),
+    rule('','delete','DOMAIN,two.example,G'),rule('DOMAIN-SUFFIX,three.example,G')],source.replace(/\n/g,'\r\n'))
+  assert.match(out.content,/- DOMAIN,one.example,DIRECT\n\+ DOMAIN,one.example,G/)
+  assert.match(out.content,/- DOMAIN,two.example,G/)
+  assert.match(out.content,/\+ DOMAIN-SUFFIX,three.example,G/)
+  assert.equal(r.notifications[0][3].clipboard,'[Rule]\nDOMAIN,one.example,G\nDOMAIN-SUFFIX,three.example,G\nFINAL,DIRECT')
+  assert.match(r.requests[0].body,/one.example/)
+  assert.deepEqual([r.changes,r.store],[[],{}])
+})
+test('only unique exact original lines can be replaced or deleted',()=>{
+  for(const [before,original] of [['DOMAIN,unknown.example,G',source],['DOMAIN,two.example,G',source+'\nDOMAIN,two.example,G'],
+    ['DOMAIN,two.example,G',''],['DOMAIN, TWO.EXAMPLE,G',source]]){
+    const r=runtime()
+    const out=preview(r,[rule('','delete',before)],original)
+    assert.match(out.content,/原文|原始/)
+    assert.equal(r.notifications.length,0)
+    assert.deepEqual(r.store,{})
+  }
+})
+test('unsafe or conflicting generated changes fail closed without partial copy or actions',()=>{
+  for(const edit of [rule('DOMAIN,one.example,G'),rule('DOMAIN,one.example,DIRECT'),rule('DOMAIN,bad'),
+    rule('IP-CIDR,999.0.0.1/44,G'),rule('FINAL,G'),rule('[Script]\nfoo'),rule('DOMAIN,example.org,G','replace','FINAL,DIRECT'),
+    {section:'Script',text:'alert(1)'}]){
+    const r=runtime()
+    const out=preview(r,[rule('DOMAIN,other.example,G'),edit])
+    assert.match(out.content,/未生成/)
+    assert.deepEqual([r.changes,r.notifications,r.store],[[],[],{}])
+  }
+})
+test('generation ignores execution requests, preserves pending plan and excludes private source',()=>{
+  const r=runtime()
+  r.store.loon_ai_assistant_pending_v1='unchanged'
+  const raw='[Proxy]\nname = secret-host\n[Remote Proxy]\nsub = https://host/private-path\n[General]\napi-key = secret-key\n'+source
+  const out=preview(r,[rule('DOMAIN,safe.example,G')],raw,{actions:[{type:'set_running_model',model:0}]})
+  assert.equal(r.requests.length,1)
+  assert.doesNotMatch(JSON.stringify([r.requests[0].body,r.logs,out,r.notifications]),/secret-host|private-path|secret-key|apply/)
+  assert.deepEqual(r.store,{loon_ai_assistant_pending_v1:'unchanged'})
+  assert.deepEqual(r.changes,[])
+})
+test('generation without source labels new fragment and never claims an existing baseline',()=>{
+  const r=runtime()
+  const out=preview(r,[rule('DOMAIN,new.example,G')],'')
+  assert.match(out.content,/未提供原文/)
+  assert.equal(r.notifications[0][3].clipboard,'[Rule]\nDOMAIN,new.example,G')
+})
+test('ordinary chat, test and shortcuts never read the separate config source',()=>{
+  const r=runtime()
+  for (const action of [{ops_action:'test'},{chat_action:'chat'},{chat_action:'节点清单'}])
+    r.run({...defaults,...action,message:'hello',get config_source(){throw Error('unexpected read')}},{content:'{"reply":"hi"}'})
+  assert.equal(r.requests.length,3)
+})
+test('manual preview supports all seven sections and groups defined by user',()=>{
+  const r=runtime()
+  const edits=[
+    ['Proxy Group','Travel = select,G,DIRECT'], ['Rule','DOMAIN-SUFFIX,example.com,Travel'],
+    ['Host','a.example = 127.0.0.1'],['General','dns-server = 1.1.1.1'],
+    ['Remote Proxy','Demo = https://example.com/sub'],['Remote Filter','HK = NameRegex, FilterKey = "HK"'],
+    ['Rewrite','request if $'+'{url} ~= /example/ then reject_dict(200)']
+  ].map(([section,text])=>({section,text}))
+  preview(r,edits,'')
+  for(const edit of edits) assert(r.notifications[0][3].clipboard.includes('['+edit.section+']\n'+edit.text))
+})
+test('reject unknown policy and rule types, script loaders, and untrusted raw lines',()=>{
+  for(const edit of [rule('DOMAIN,foo.example,Unknown'),rule('TYPO,example.org,DIRECT'),
+    {section:'General',text:'resource-parser = https://example.com/parser.js'},
+    {section:'Rewrite',text:'request if url then script("x.js")'}]){
+    const r=runtime()
+    preview(r,[edit],source)
+    assert.equal(r.notifications.length,0)
+  }
+  const r=runtime()
+  preview(r,[rule('DOMAIN,safe.example,DIRECT')],'https://host/opaque-private-path')
+  assert.doesNotMatch(JSON.stringify(r.requests),/opaque-private-path/)
+})
+test('non-rule replacement yields copyable segment only and preserves whitespace',()=>{
+  const r=runtime()
+  preview(r,[{section:'Host',operation:'replace',before:'a.example = 10.0.0.1',text:'a.example = 10.0.0.2'}],
+    '[General]\nipv6 = true\n[Host]\na.example = 10.0.0.1\n  b.example = 10.0.0.3')
+  assert.equal(r.notifications[0][3].clipboard,'[Host]\na.example = 10.0.0.2\n  b.example = 10.0.0.3')
+})
+test('recent chat still displays previously generated config snippets',()=>{
+  const r=runtime()
+  chat(r,JSON.stringify({config_edits:[rule('DOMAIN,test.example,DIRECT')]}))
+  assert.match(r.run('history').content,/DOMAIN,test.example,DIRECT/)
+})
+test('lowercase rule section and local comments remain intact without sending comments to AI',()=>{
+  const r=runtime()
+  preview(r,[rule('DOMAIN,new.example,G')],'[rule]\n# my-local-note\nFINAL,DIRECT')
+  assert.doesNotMatch(r.requests[0].body,/my-local-note/)
+  assert.equal(r.notifications[0][3].clipboard,'[Rule]\n# my-local-note\nDOMAIN,new.example,G\nFINAL,DIRECT')
+})
+test('local policy check identifies unknown targets and respects pasted groups',()=>{
+  const r=runtime()
+  const out=r.invoke('chat',{chat_action:'配置分析',config_source:'[Proxy Group]\nTravel = select,DIRECT,G\n[Rule]\nDOMAIN,a.example,Travel\nDOMAIN,b.example,G\nDOMAIN,c.example,Missing'})
+  assert.match(out.content,/第 6 行.*未核实/)
+  assert.doesNotMatch(out.content,/第 [45] 行.*未核实/)
+  assert.equal(r.requests.length,0)
+})
