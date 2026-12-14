@@ -3,6 +3,7 @@
 
   var STORE_HISTORY = "loon_ai_assistant_history_v1";
   var STORE_PENDING = "loon_ai_assistant_pending_v1";
+  var VERSION = "0.1.1";
   var MAX_HISTORY_MESSAGES = 16;
   var MAX_MESSAGE_LENGTH = 6000;
   var MAX_EDIT_LENGTH = 12000;
@@ -73,9 +74,53 @@
 
   function getEndpoint(base) {
     var value = trim(base).replace(/\/+$/g, "");
-    if (!/^https?:\/\//i.test(value)) throw new Error(T.badEndpoint);
+    if (!/^https?:\/\/[^\s\/?#]+(?:\/[^\s?#]*)?$/i.test(value) || /@/.test(value.split("/")[2])) throw new Error(T.badEndpoint + " 请不要在地址中加入查询参数、账号或密码。");
     if (/\/chat\/completions$/i.test(value)) return value;
+    if (/^https?:\/\/[^/]+$/i.test(value)) value += "/v1";
     return value + "/chat/completions";
+  }
+
+  function resolveNode() {
+    var requested = trim(args.api_node);
+    if (!requested || requested.toUpperCase() === "AUTO") return "";
+    if (requested.toUpperCase() !== "SELECTED") return requested;
+    var params = typeof $environment !== "undefined" && $environment && $environment.params || {};
+    var info = params.nodeInfo;
+    if (typeof info === "string") { try { info = JSON.parse(info); } catch (e) { info = null; } }
+    var name = trim(typeof params.node === "string" ? params.node : "") ||
+      trim(info && (info.name || info.nodeName || info.tag)) ||
+      trim(typeof params.policyGroup === "string" ? params.policyGroup : "");
+    if (!name) throw new Error("无法识别当前点击的节点，请在 AI 请求策略中填写完整节点名称或策略组名称。");
+    return name;
+  }
+
+  function redact(value) {
+    var text = str(value), key = trim(args.api_key).replace(/^Bearer\s+/i, "");
+    if (key) text = text.split(key).join("[已隐藏]");
+    return text.replace(/Bearer\s+[^\s,;]+/gi, "Bearer [已隐藏]");
+  }
+
+  function timeoutMs(fallback) {
+    var n = Number(trim(args.api_timeout));
+    if (!isFinite(n) || n < 15 || n > 240) return fallback;
+    return Math.round(n * 1000);
+  }
+
+  function diagnosticText(meta) {
+    if (!meta) return "版本：" + VERSION;
+    return "版本：" + VERSION + "\n接口：" + meta.endpoint + "\n请求策略：" + meta.route +
+      "\nHTTP：" + (meta.status || "无响应") + "\n耗时：" + (meta.elapsed / 1000).toFixed(1) + " 秒\n超时设置：" + (meta.timeout / 1000) + " 秒";
+  }
+
+  function failureHint(error, status) {
+    var text = str(error);
+    if (status === 401 || status === 403) return "已收到 HTTP 响应。检查 API Key、服务商授权及地区限制。";
+    if (status === 404 || status === 405) return "已收到 HTTP 响应。检查接口路径或模型名称，确认服务支持 Chat Completions。";
+    if (status === 429) return "已收到 HTTP 响应。检查服务商额度、频率限制。";
+    if (status >= 500) return "已收到 HTTP 响应。服务端或上游可能异常。";
+    if (status >= 300 && status < 400) return "服务端返回重定向；为保护密钥，脚本不会自动跟随。请直接填写正确的 API 地址。";
+    if (/timeout|timed out|超时/i.test(text)) return "请求超时，尚不能判断 Key 或模型是否正确。尝试更换 AI 请求策略，并先运行 diagnose 检查 /models。";
+    return "检查 API 地址、DNS、TLS 证书、代理策略及服务商可用性。";
   }
 
   function getConfigSummary() {
@@ -113,54 +158,60 @@
     };
   }
 
-  function requestChat(payload, callback, timeout) {
-    var base = trim(args.api_base || "https://api.openai.com/v1");
+  function requestAPI(method, payload, callback, timeout) {
+    var endpoint, node;
+    var base = trim(args.api_base);
     var key = trim(args.api_key);
     var model = trim(args.model);
-    var endpoint;
     try {
       endpoint = getEndpoint(base);
+      if (method === "GET") endpoint = endpoint.replace(/\/chat\/completions$/i, "/models");
+      node = resolveNode();
+      if (method === "POST" && !model) throw new Error("Model is required");
     } catch (e) {
-      callback(e, null, null);
+      callback(e, null, null, null);
       return;
     }
-
-    if (!model) {
-      callback(new Error("Model is required"), null, null);
-      return;
-    }
-
-    var headers = { "Content-Type": "application/json" };
+    var headers = { "Accept": "application/json", "Content-Type": "application/json" };
     if (key) headers.Authorization = /^Bearer\s/i.test(key) ? key : "Bearer " + key;
-
-    var options = {
-      url: endpoint,
-      timeout: timeout || 90000,
-      headers: headers,
-      body: JSON.stringify(payload),
-      insecure: false
-    };
-
-    var node = trim(args.api_node);
+    var limit = timeoutMs(timeout || 90000);
+    var options = { url: endpoint, timeout: limit, headers: headers, insecure: false,
+      "auto-redirect": false, "auto-cookie": false };
+    if (method === "POST") options.body = JSON.stringify(payload);
     if (node) options.node = node;
-
-    $httpClient.post(options, function (error, response, data) {
-      if (error) {
-        callback(new Error(str(error)), response, data);
-        return;
-      }
+    var started = Date.now();
+    var called = false;
+    function done(error, response, data) {
+      if (called) return;
+      called = true;
       var status = response && response.status ? Number(response.status) : 0;
+      var meta = { endpoint: redact(endpoint), route: redact(node || "AUTO（Loon 当前路由）"),
+        status: status, elapsed: Date.now() - started, timeout: limit };
+      console.log("Loon AI Assistant " + VERSION + " | " + method + " | " + diagnosticText(meta));
+      if (error) { callback(new Error(redact(error)), response, data, meta); return; }
       if (status < 200 || status >= 300) {
         var detail = str(data).slice(0, 1800);
         try {
           var parsedError = JSON.parse(str(data));
           if (parsedError.error && parsedError.error.message) detail = parsedError.error.message;
         } catch (e) {}
-        callback(new Error("HTTP " + status + (detail ? ": " + detail : "")), response, data);
+        callback(new Error("HTTP " + status + (detail ? ": " + redact(detail) : "")), response, data, meta);
         return;
       }
-      callback(null, response, data);
-    });
+      callback(null, response, data, meta);
+    }
+    try {
+      if (method === "GET") $httpClient.get(options, done);
+      else $httpClient.post(options, done);
+    } catch (e) { done(e, null, null); }
+  }
+
+  function requestChat(payload, callback, timeout) {
+    requestAPI("POST", payload, callback, timeout);
+  }
+
+  function showFailure(error, meta) {
+    finish(T.apiFail, "请求失败：" + redact(error) + "\n\n" + diagnosticText(meta) + "\n\n" + failureHint(error, meta && meta.status));
   }
 
   function getResponseText(data) {
@@ -343,9 +394,9 @@
     });
 
     var payload = { model: trim(args.model), messages: messages, stream: false };
-    requestChat(payload, function (error, response, data) {
+    requestChat(payload, function (error, response, data, meta) {
       if (error) {
-        finish(T.apiFail, "请求失败：" + str(error) + "\n\n请检查 API Base URL、API Key、Model、请求策略和服务商兼容性。API Key 不会写入本插件的对话历史。" );
+        showFailure(error, meta);
         return;
       }
 
@@ -397,30 +448,40 @@
       }
 
       finish(T.title, formatPlan(plan) + (plan.actions.length || plan.config_edits.length ? "\n\n" + T.pendingSaved : ""), copyText);
-    }, 90000);
+    }, 180000);
   }
 
   function runTest() {
     var payload = {
       model: trim(args.model),
-      messages: [
-        { role: "system", content: "Reply with exactly the word pong." },
-        { role: "user", content: "ping" }
-      ],
+      messages: [{ role: "user", content: "Reply with exactly the word pong." }],
       stream: false
     };
-    requestChat(payload, function (error, response, data) {
-      if (error) {
-        finish(T.apiFail, "\u8fde\u63a5\u5931\u8d25\uff1a" + str(error));
-        return;
-      }
+    requestChat(payload, function (error, response, data, meta) {
+      if (error) { showFailure(error, meta); return; }
       try {
         var answer = getResponseText(data);
-        finish(T.apiOk, "HTTP " + (response && response.status ? response.status : "200") + "\nModel: " + trim(args.model) + "\nResponse: " + answer.slice(0, 1000));
-      } catch (e) {
-        finish(T.apiFail, str(e));
+        finish(T.apiOk, diagnosticText(meta) + "\n模型：" + redact(trim(args.model)) + "\n回复：" + redact(answer).slice(0, 1000));
+      } catch (e) { showFailure(e, meta); }
+    }, 90000);
+  }
+
+  function runDiagnose() {
+    requestAPI("GET", null, function (error, response, data, meta) {
+      if (error) {
+        if (meta && meta.status && !/timeout|timed out/i.test(str(error))) {
+          finish("API 已收到 HTTP 响应", diagnosticText(meta) + "\n\n" + redact(error).slice(0, 1000) + "\n\n" + failureHint(error, meta.status) + "\n部分兼容服务不支持 /models；可以再运行 test 验证聊天接口。");
+        } else { showFailure(error, meta); }
+        return;
       }
-    }, 45000);
+      var parsed;
+      try { parsed = JSON.parse(str(data)); } catch (e) {}
+      var models = parsed && Array.isArray(parsed.data) ? parsed.data : [];
+      var ids = models.map(function (m) { return m && m.id; }).filter(function (id) { return typeof id === "string"; });
+      var detail = ids.length ? "返回模型数量：" + ids.length + "\n模型示例：" + ids.slice(0, 8).join(", ") : "已收到响应，但未识别到标准模型列表。";
+      if (ids.length && trim(args.model)) detail += "\n当前模型在返回列表中：" + (ids.indexOf(trim(args.model)) >= 0 ? "是" : "未找到（列表可能不完整）");
+      finish("API 连通性诊断", diagnosticText(meta) + "\n\n" + redact(detail) + "\n\n下一步：运行 test 验证实际聊天接口。此诊断未请求模型生成。");
+    }, 30000);
   }
 
   function applyPending() {
@@ -545,7 +606,9 @@
     validateNext();
   }
 
-  if (action === "test") {
+  if (action === "diagnose") {
+    runDiagnose();
+  } else if (action === "test") {
     runTest();
   } else if (action === "apply") {
     applyPending();

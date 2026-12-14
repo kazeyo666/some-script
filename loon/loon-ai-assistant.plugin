@@ -1,5 +1,5 @@
 #!name = Loon AI Assistant
-#!desc = 填写 API 地址和模型，按需填写密钥。选择 test 并保存，手动运行「AI 对话」测试连接。选择 chat 并填写消息后再次保存运行。对话会将消息、历史记录和 Loon 配置摘要发送给所选服务。核对方案后选择 apply 并运行才会执行变更。
+#!desc = 填写 API 地址和模型，按需填写密钥。选择 diagnose 并保存，在仪表的所有节点中长按节点，运行「AI 对话」检查模型列表，再用 test 测试对话接口。选择 chat 并填写消息后再次保存运行。对话会将消息、历史记录和 Loon 配置摘要发送给所选服务。核对方案后选择 apply 并运行才会执行变更。
 #!author = kazeyo666
 #!homepage = https://github.com/kazeyo666/some-script/tree/main/loon
 #!icon = https://github.githubassets.com/images/icons/emoji/unicode/1f916.png
@@ -8,9 +8,10 @@
 api_base = input,"https://api.openai.com/v1",type=string,tag=API Base URL,desc=兼容 Chat Completions 的服务地址
 api_key = input,"",type=string,tag=API Key,desc=请仅填写对应服务的密钥
 model = input,"",type=string,tag=Model,desc=填写服务商提供的模型 ID
-api_node = input,"",type=string,tag=请求节点,desc=可选。留空使用默认路由
-action = select,"chat","test","apply","discard","clear_history",type=string,tag=Action,desc=依次为对话、测试连接、执行待确认方案、丢弃方案、清空历史
+api_node = input,"",type=string,tag=AI 请求策略,desc=留空或 AUTO 使用当前路由。SELECTED 使用长按的节点，也可填写节点或策略组全名
+api_timeout = input,"",type=string,tag=请求超时（秒）,desc=可填 15–240。留空时诊断 30 秒、测试 90 秒、对话 180 秒
+action = select,"chat","diagnose","test","apply","discard","clear_history",type=string,tag=Action,desc=依次为对话、诊断模型列表、测试连接、执行待确认方案、丢弃方案、清空历史
 message = input,"",type=string,tag=消息,desc=例如「帮我分析当前策略组的选择」
 
 [Script]
-generic script-path=https://cdn.jsdelivr.net/gh/kazeyo666/some-script@main/loon/loon-ai-assistant.js, argument={api_base,api_key,model,api_node,action,message}, timeout=120, tag=AI 对话
+generic script-path=https://cdn.jsdelivr.net/gh/kazeyo666/some-script@main/loon/loon-ai-assistant.js, argument={api_base,api_key,model,api_node,api_timeout,action,message}, timeout=300, tag=AI 对话
