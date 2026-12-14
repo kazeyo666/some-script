@@ -1,8 +1,7 @@
-#!name = Loon AI Assistant
+#!name = Loon AI Assistant v0.1.2
 #!desc = 填写 API 地址和模型，按需填写密钥。选择 diagnose 并保存，在仪表的所有节点中长按节点，运行「AI 对话」检查模型列表，再用 test 测试对话接口。选择 chat 并填写消息后再次保存运行。对话会将消息、历史记录和 Loon 配置摘要发送给所选服务。核对方案后选择 apply 并运行才会执行变更。
 #!author = kazeyo666
 #!homepage = https://github.com/kazeyo666/some-script/tree/main/loon
-#!version = 1.0.2
 #!icon = https://github.githubassets.com/images/icons/emoji/unicode/1f916.png
 
 [Argument]
@@ -15,4 +14,4 @@ action = select,"chat","diagnose","test","apply","discard","clear_history",type=
 message = input,"",type=string,tag=消息,desc=例如「帮我分析当前策略组的选择」
 
 [Script]
-generic script-path=https://cdn.jsdelivr.net/gh/kazeyo666/some-script@d5391d90ce0e4094d3ee8028b1312e4ca8f21643/loon/loon-ai-assistant.js, argument={api_base,api_key,model,api_node,api_timeout,action,message}, timeout=300, tag=AI 对话
+generic script-path=https://cdn.jsdelivr.net/gh/kazeyo666/some-script@573c2219254c5ac3f173aafe9c11813faba61dfa/loon/loon-ai-assistant.js, argument={api_base,api_key,model,api_node,api_timeout,action,message}, timeout=300, tag=AI 对话
