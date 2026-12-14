@@ -220,8 +220,8 @@ test('inspect reports structure and group counts locally, with no credentials or
   assert.deepEqual([r.requests,r.changes],[[],[]])
   assert.equal(r.notifications.length,1)
   const [,,hint,attachment,delay]=r.notifications[0]
-  assert.equal(delay,5000)
-  assert.match(out.content,/5 秒.*主屏幕/)
+  assert.equal(delay,undefined)
+  assert.doesNotMatch(out.content,/5 秒|主屏幕/)
   assert.match(hint,/复制.*报告/)
   assert.match(out.content,/点击.*通知/)
   assert.equal(attachment.clipboard,out.content.slice(out.content.indexOf('getConfig')))
