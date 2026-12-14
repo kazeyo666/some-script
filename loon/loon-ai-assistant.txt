@@ -3,7 +3,7 @@
 
   var STORE_HISTORY = "loon_ai_assistant_history_v1";
   var STORE_PENDING = "loon_ai_assistant_pending_v1";
-  var VERSION = "0.2.0";
+  var VERSION = "0.3.0";
   var MAX_HISTORY_MESSAGES = 16;
   var MAX_MESSAGE_LENGTH = 6000;
   var MAX_EDIT_LENGTH = 12000;
@@ -32,7 +32,7 @@
   var ops = Object.prototype.hasOwnProperty.call(args, "ops_action");
   var chat = Object.prototype.hasOwnProperty.call(args, "chat_action");
   var action = ops ? args.ops_action : args.chat_action;
-  if (typeof action !== "string" || ops === chat || (ops ? !/^(diagnose|test|apply|discard|clear_history)$/.test(action) : action !== "chat")) {
+  if (typeof action !== "string" || ops === chat || (ops ? !/^(inspect|diagnose|test|apply|discard|clear_history)$/.test(action) : action !== "chat")) {
     finish(T.title, chat && !ops && action === "off" ? "对话已关闭。" : "入口参数无效，请更新插件并重新保存参数。");
     return;
   }
@@ -520,6 +520,67 @@
     }, 90000);
   }
 
+  function runInspect() {
+    var config;
+    try {
+      config = JSON.parse($config.getConfig());
+      if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error();
+    } catch (e) {
+      finish(T.title, "getConfig 读取失败，未得到有效的配置对象。");
+      return;
+    }
+
+    var keys = Object.keys(config).sort();
+    var lines = ["getConfig 返回 " + keys.length + " 个字段（仅类型和数量）"];
+    keys.forEach(function (key) {
+      var value = config[key];
+      var type = value === null ? "null" : typeof value;
+      if (Array.isArray(value)) type = "array(" + value.length + ")";
+      else if (type === "object") type = "object(" + Object.keys(value).length + ")";
+      var label = /^[a-zA-Z_][a-zA-Z0-9_]{0,63}$/.test(key) ? key : "[字段名已隐藏]";
+      lines.push(label + ": " + type);
+    });
+    var mode = config.running_model;
+    if (mode === 0 || mode === 1 || mode === 2) lines.push("运行模式：" + ["全局直连", "分流模式", "全局代理"][mode]);
+
+    var groups = Array.isArray(config.all_policy_groups) ? config.all_policy_groups : [];
+    var sample = groups.slice(0, 80);
+    var remaining = sample.length;
+    var rows = [];
+    var finished = false;
+    function report() {
+      if (finished) return;
+      finished = true;
+      finish(T.title, lines.concat(rows).join("\n"));
+    }
+    if (!remaining) { report(); return; }
+    lines.push("\n策略组检查（前 " + remaining + " 组，共 " + groups.length + " 组）");
+    setTimeout(report, 5000);
+    sample.forEach(function (group, i) {
+      var prefix = "组 " + (i + 1) + "：";
+      rows[i] = prefix + "超时";
+      var received = false;
+      function complete(raw) {
+        if (received || finished) return;
+        received = true;
+        var items;
+        try { items = JSON.parse(raw); } catch (e) {}
+        rows[i] = prefix + "读取失败";
+        if (Array.isArray(items)) {
+          var selected;
+          try { selected = $config.getSelectedPolicy(group); } catch (e) {}
+          var index = selected ? items.indexOf(selected) : -1;
+          rows[i] = prefix + items.length + " 项，" + (index >= 0 ? "已选第 " + (index + 1) + " 项" :
+            (selected ? "已选项不在列表中" : "未读到已选项"));
+        }
+        if (--remaining === 0) report();
+      }
+      if (typeof group !== "string" || !group) { complete(null); return; }
+      try { $config.getSubPolicies(group, complete); }
+      catch (e) { complete(null); }
+    });
+  }
+
   function runDiagnose() {
     requestAPI("GET", null, function (error, response, data, meta) {
       if (error) {
@@ -680,7 +741,9 @@
     catch (e) { finish(T.apiFail, str(e)); return; }
   }
 
-  if (action === "diagnose") {
+  if (action === "inspect") {
+    runInspect();
+  } else if (action === "diagnose") {
     runDiagnose();
   } else if (action === "test") {
     runTest();

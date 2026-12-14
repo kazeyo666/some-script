@@ -29,6 +29,7 @@ function runtime() {
       if (opts.repeat) cb('late')
     }
     vm.runInNewContext(js, {
+      setTimeout: cb => opts.timer && opts.timer(cb),
       $argument: args, $environment:{params:opts.params}, $config:config,
       $httpClient:{get:send('GET'), post:send('POST')},
       $persistentStore:{read:k=>store[k], write:(v,k)=>{

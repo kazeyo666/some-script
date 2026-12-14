@@ -203,3 +203,52 @@ test('async callbacks complete exactly once',()=>{
   send('late')
   assert.equal(done,1)
 })
+
+test('inspect reports structure and group counts locally, with no credentials or names',()=>{
+  assert.match(plugin,/^ops_action = select,.*"inspect"/m)
+  const r=runtime()
+  r.store.loon_ai_assistant_pending_v1='unchanged'
+  r.config.getConfig=()=>JSON.stringify({running_model:1,all_policy_groups:['privateGroup'],
+    rules:['privateRule'],dns:{server:'privateServer'},enabled:false,unknown:null,
+    api_key:'privateToken','https://private.url':'privateData'})
+  r.config.getSelectedPolicy=()=> 'privateB'
+  r.config.getSubPolicies=(_,cb)=>cb('["privateA","privateB"]')
+  const out=r.invoke('inspect',{api_headers:'bad',api_key:'',model:'',api_base:''})
+  for(const part of ['分流模式','rules: array(1)','dns: object(1)','enabled: boolean','unknown: null','组 1：2 项，已选第 2 项'])
+    assert(out.content.includes(part),part)
+  assert.doesNotMatch(JSON.stringify([out,r.logs]),/private|secret-123/)
+  assert.deepEqual([r.requests,r.changes,r.notifications],[[],[],[]])
+  assert.deepEqual(r.store,{loon_ai_assistant_pending_v1:'unchanged'})
+})
+test('inspect distinguishes API failure, empty object, and per-group failure',()=>{
+  const r=runtime()
+  for(const value of ['not JSON','null','[]','']){
+    r.config.getConfig=()=>value
+    assert.match(r.run({ops_action:'inspect'}).content,/读取失败/)
+  }
+  r.config.getConfig=()=> '{}'
+  assert.match(r.run({ops_action:'inspect'}).content,/0 个字段/)
+  r.config.getConfig=()=> '{"all_policy_groups":["A","B","C"]}'
+  r.config.getSelectedPolicy=()=>{throw Error('sensitive')}
+  r.config.getSubPolicies=(g,cb)=>{
+    if(g==='A') throw Error('sensitive')
+    cb(g==='B'?'bad':'[]')
+    cb('["late"]')
+  }
+  const out=r.invoke('inspect')
+  assert.match(out.content,/组 1：读取失败.*组 2：读取失败.*组 3：0 项/s)
+  assert.doesNotMatch(out.content,/sensitive|late/)
+})
+test('inspect handles missing and late callbacks without double completion',()=>{
+  const results=[], callbacks=[]
+  let timer
+  require('node:vm').runInNewContext(js,{$argument:{ops_action:'inspect'},
+    $config:{getConfig:()=>'{"all_policy_groups":["G","H"]}',getSubPolicies:(_,cb)=>callbacks.push(cb)},
+    setTimeout:cb=>{timer=cb},$done:r=>results.push(r)})
+  assert.equal(results.length,0)
+  callbacks[0]('["A"]')
+  timer()
+  callbacks[1]('["late"]')
+  assert.equal(results.length,1)
+  assert.match(results[0].content,/组 1：1 项.*超时/s)
+})
