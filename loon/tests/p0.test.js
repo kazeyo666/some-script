@@ -1,0 +1,205 @@
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const {runtime,entries,defaults,read,plugin,js} = require('./runtime')
+const expected = '{"model":"mock","messages":[{"role":"user","content":"Reply with exactly the word pong."}],"stream":false}'
+const plan = JSON.stringify({reply:'ok',actions:[{type:'set_policy',group:'G',policy:'B'},{type:'set_running_model',model:2}]})
+const chat = (r,content=plan) => r.invoke('chat',{message:'hello'},{content})
+
+test('Test body identical for empty, nonempty, delimiter and long Message',()=>{
+  const r=runtime()
+  for (const message of ['', 'hello', '中文,{}"\n&action=apply', 'x'.repeat(7000)]) {
+    assert.match(r.invoke('test',{message}).title,/成功/)
+    assert.equal(r.requests.at(-1).body,expected)
+  }
+  console.log('Test body x4:',r.requests[0].body)
+})
+test('two Generic entries with disjoint selectors',()=>{
+  assert.equal(entries.length,2)
+  const ops=entries.find(e=>e.includes('ops_action'))
+  const chat=entries.find(e=>e.includes('chat_action'))
+  assert(!ops.includes('message') && !ops.includes('chat_action'))
+  assert(chat.includes('message') && !chat.includes('ops_action'))
+  assert(!entries.flat().includes('action'))
+  for(const key of entries.flat()) assert(plugin.includes('\n'+key+' = '))
+})
+test('ops never accesses Message, logs only safe diagnostics',()=>{
+  const r=runtime()
+  r.run({...defaults,ops_action:'test',get message(){throw Error('read Message')}})
+  assert.equal(r.requests[0].body,expected)
+  assert.match(r.logs.join(' '),/ops.*test/)
+  assert(!r.logs.join('').includes(defaults.api_key))
+})
+test('ambiguous and unknown actions fail closed',()=>{
+  const r=runtime()
+  for(const a of [{ops_action:'bad'},{ops_action:'test',chat_action:'chat'},{}])
+    r.run({...defaults,...a,message:'hello'})
+  assert.equal(r.requests.length,0)
+})
+test('diagnose GET, selected node, explicit endpoint and timeouts',()=>{
+  const r=runtime()
+  const result=r.invoke('diagnose',{api_node:'SELECTED',api_base:'https://example.org/custom/chat/completions/'},
+    {params:{node:'HK'},data:'{"data":[{"id":"mock"}]}'})
+  assert.match(result.content,/列表中：是/)
+  const req=r.requests[0]
+  assert.equal(req.method,'GET'); assert.equal(req.url,'https://example.org/custom/models')
+  assert.equal(req.node,'HK'); assert.equal(req.timeout,30000); assert.equal(req.body,undefined)
+  r.invoke('test',{api_timeout:'15',api_node:'AUTO'})
+  assert.equal(r.requests[1].timeout,15000); assert.equal(r.requests[1].node,undefined)
+})
+test('HTTP settings, custom auth, custom headers and no auth',()=>{
+  const r=runtime()
+  r.invoke('test',{api_auth:'api-key',api_headers:'{"X-Org":"team"}',api_alpn:'h2'})
+  const a=r.requests[0]
+  assert.equal(a.alpn,'h2'); assert.equal(a.headers['api-key'],defaults.api_key)
+  assert.equal(a.headers.Authorization,undefined); assert.equal(a.headers['X-Org'],'team')
+  assert.equal(a['auto-redirect'],false); assert.equal(a.insecure,false)
+  r.invoke('test',{api_auth:'none'})
+  assert.equal(r.requests[1].headers.Authorization,undefined)
+  r.invoke('test')
+  assert.equal(r.requests[2].headers.Authorization,'Bearer '+defaults.api_key)
+  assert.equal(r.requests[2].alpn,'h1')
+})
+test('reject malformed URLs, header injection and conflicting auth',()=>{
+  const r=runtime()
+  for (const a of [{api_base:'https://a@b'}, {api_base:'https://x/?token=x'}, {api_base:'https://x:abc'},
+    {api_headers:'bad'}, {api_headers:'{"Host":"other"}'}, {api_headers:'{"authorization":"other"}'},
+    {api_key:'key\r\nX: 1'}, {api_auth:'bad name'}]) r.invoke('test',a)
+  assert.equal(r.requests.length,0)
+})
+test('network failures, HTTP classifications, no retry or duplicate done',()=>{
+  const r=runtime()
+  for(const [opts,re] of [[{error:'timed out'},/超时/],[{throw:true},/失败/],[{status:302},/重定向/],
+    [{status:401},/授权/],[{status:404},/路径/],[{status:429},/额度/],[{status:503},/上游/]]) {
+    const n=r.requests.length
+    assert.match(r.invoke('test',{}, {...opts,repeat:true}).content,re)
+    assert.equal(r.requests.length,n+1)
+  }
+})
+test('malformed JSON and truncated completions never create plans',()=>{
+  const r=runtime()
+  for(const opts of [{data:'html'},{data:'{}'},{content:'not json'},{content:plan,reason:'length'}]){
+    r.invoke('chat',{message:'hello'},opts)
+    assert(!r.store.loon_ai_assistant_pending_v1)
+  }
+})
+test('secrets excluded from prompt, history, output, clipboard and logs',()=>{
+  const r=runtime()
+  const secret='secret-123 token=token987 header-secret'
+  const args={message:secret,api_headers:'{"X-Auth":"header-secret"}'}
+  const out=r.invoke('chat',args,{content:JSON.stringify({reply:secret,config_edits:[{section:'Rule',text:secret}]})})
+  const err=r.invoke('test',args,{data:secret,status:403})
+  const bad=r.invoke('chat',args,{data:secret})
+  assert.doesNotMatch(JSON.stringify([r.requests.map(q=>q.body),r.logs,r.store,r.notifications,out,err,bad]),/secret-123|token987|header-secret/)
+})
+test('multi-turn history bounded and clearable',()=>{
+  const r=runtime()
+  for(let i=0;i<10;i++) chat(r,'{"reply":"hi"}')
+  assert.equal(JSON.parse(r.requests[1].body).messages.length,4)
+  assert.equal(JSON.parse(r.store.loon_ai_assistant_history_v1).length,16)
+  r.invoke('clear_history'); assert(!r.store.loon_ai_assistant_history_v1)
+})
+test('explicit apply only, no replay, discard and expiry',()=>{
+  const r=runtime(); chat(r); assert.deepEqual(r.changes,[])
+  r.invoke('apply'); r.invoke('apply'); assert.deepEqual(r.changes,['B',2])
+  chat(r); r.invoke('discard'); assert(!r.store.loon_ai_assistant_pending_v1)
+  chat(r); const key='loon_ai_assistant_pending_v1'
+  r.store[key]=JSON.stringify({...JSON.parse(r.store[key]),created_at:1})
+  assert.match(r.invoke('apply').content,/过期|超过/)
+})
+test('untrusted action or stale plan cannot execute',()=>{
+  const r=runtime(); chat(r); chat(r,'{"actions":[{"type":"eval"}]}')
+  r.invoke('apply'); assert.deepEqual(r.changes,[])
+})
+test('rollback on false and exception',()=>{
+  for(const throws of [false,true]){
+    const r=runtime(); chat(r)
+    r.config.setRunningModel=()=>{if(throws)throw Error('failed');return false}
+    assert.match(r.invoke('apply').content,/回滚/)
+    assert.deepEqual(r.changes,['B','A'])
+  }
+})
+test('distribution mirrors match',()=>{
+  assert.equal(read('Loon-AI-Assistant.lpx'),plugin)
+  assert.equal(read('loon-ai-assistant.txt'),js)
+})
+test('sensitive summary, pasted config and provider errors do not leak',()=>{
+  const r=runtime()
+  r.config.getConfig=()=>JSON.stringify({all_buildin_nodes:[{password:'opaque'}],global_proxy:'secret-123'})
+  const args={message:'[Proxy]\nName = http, host, 8080, alice, pass123\n[Rule]\nDOMAIN,a.com,DIRECT'}
+  const out=r.invoke('chat',args,{content:'{"reply":"Bearer private-token"}'})
+  const err=r.invoke('diagnose',{}, {error:'opaque',data:'opaque'})
+  assert.doesNotMatch(JSON.stringify([out,err,r.requests.map(q=>q.body),r.store,r.logs]),/opaque|secret-123|pass123|private-token/)
+})
+test('invalid plans and mode coercion rejected, no injected config sections',()=>{
+  for(const plan of [{actions:[{type:'set_running_model',model:null}]},
+    {config_edits:[{section:'Rule',text:'[Script]\ngeneric script-path=a'}]}]){
+    const r=runtime(); chat(r,JSON.stringify(plan))
+    assert(!r.store.loon_ai_assistant_pending_v1); assert.equal(r.notifications.length,0)
+  }
+})
+test('clipboard suggestions do not mutate configuration',()=>{
+  const r=runtime()
+  chat(r,JSON.stringify({config_edits:[{section:'Rule',text:'DOMAIN,a.com,DIRECT'}]}))
+  assert.equal(r.notifications[0][3].clipboard,'[Rule]\nDOMAIN,a.com,DIRECT')
+  assert.deepEqual(r.changes,[])
+})
+test('storage failure cannot falsely confirm deletion or allow replay',()=>{
+  const r=runtime();chat(r)
+  assert.match(r.invoke('discard',{}, {failWrite:true}).content,/失败/)
+  r.invoke('apply',{}, {failWrite:true})
+  assert.deepEqual(r.changes,[])
+})
+test('route without selected node and malformed diagnostic JSON',()=>{
+  const r=runtime()
+  r.invoke('test',{api_node:'SELECTED'});assert.equal(r.requests.length,0)
+  assert.match(r.invoke('diagnose',{}, {data:'<html>'}).title,/失败/)
+})
+test('short header values do not corrupt model JSON fields',()=>{
+  const r=runtime()
+  r.invoke('chat',{api_headers:'{"X-Flag":"1"}',message:'hello'},
+    {content:'{"reply":"ok","actions":[{"type":"set_running_model","model":1}]}'})
+  assert.equal(JSON.parse(r.store.loon_ai_assistant_pending_v1).actions[0].model,1)
+})
+test('endpoint forms and request defaults, no authentication over plaintext',()=>{
+  for (const [base,path] of [['https://example.org/','/v1'],['https://example.org/v1/','/v1'],
+    ['https://example.org/v2/chat/completions','/v2']]){
+    const r=runtime();r.invoke('test',{api_base:base})
+    assert.equal(r.requests[0].url,'https://example.org'+path+'/chat/completions')
+    assert.equal(r.requests[0].timeout,90000)
+  }
+  const r=runtime();r.invoke('test',{api_base:'http://example.org'})
+  assert.equal(r.requests.length,0)
+  r.invoke('test',{api_base:'http://example.org',api_key:''})
+  assert.equal(r.requests.length,1)
+})
+test('disabled chat and missing target perform no operations',()=>{
+  const r=runtime()
+  r.invoke('chat',{chat_action:'off',message:'test'});assert.equal(r.requests.length,0)
+  chat(r)
+  r.config.getSubPolicies=(_,cb)=>cb('["A"]')
+  r.invoke('apply')
+  assert.deepEqual(r.changes,[])
+})
+test('all operations isolated at manifest boundary and script URL pinned',()=>{
+  const generic=plugin.split('\n').filter(line=>line.startsWith('generic '))
+  const urls=generic.map(line=>line.match(/script-path=([^,]+)/)[1])
+  assert.equal(urls[0],urls[1])
+  assert.match(urls[0],/@[0-9a-f]{40}\/loon\/loon-ai-assistant\.js$/)
+  assert(plugin.includes('v'+js.match(/var VERSION = "([^"]+)"/)[1]))
+  for(const action of ['diagnose','test','apply','discard','clear_history']){
+    const r=runtime()
+    r.invoke(action,{message:'sentinel'})
+    assert.match(r.logs[0],/messageBound=false/)
+    assert(!JSON.stringify([r.logs,r.requests]).includes('sentinel'))
+  }
+})
+test('async callbacks complete exactly once',()=>{
+  const source = require('node:vm')
+  let done=0, send
+  source.runInNewContext(js,{$argument:{...defaults,ops_action:'test'},
+    $httpClient:{post:(options,cb)=>{send=cb}},$done:()=>done++})
+  assert.equal(done,0)
+  send(null,{status:200},'{"choices":[{"message":{"content":"pong"}}]}')
+  send('late')
+  assert.equal(done,1)
+})

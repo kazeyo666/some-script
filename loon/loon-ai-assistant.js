@@ -3,7 +3,7 @@
 
   var STORE_HISTORY = "loon_ai_assistant_history_v1";
   var STORE_PENDING = "loon_ai_assistant_pending_v1";
-  var VERSION = "0.1.2";
+  var VERSION = "0.2.0";
   var MAX_HISTORY_MESSAGES = 16;
   var MAX_MESSAGE_LENGTH = 6000;
   var MAX_EDIT_LENGTH = 12000;
@@ -14,7 +14,7 @@
     needMessage: "请先填写消息内容，再运行 AI 对话。",
     badEndpoint: "API Base URL 必须是有效的 http:// 或 https:// 地址。",
     badResponse: "模型返回内容不是有效的助手 JSON，未创建可执行操作。原始回复已显示，请检查模型是否支持 Chat Completions。",
-    pendingSaved: "已生成待确认方案。请检查方案，再把 Action 改为 apply 并重新运行。",
+    pendingSaved: "已生成待确认方案。请检查方案，再将工具操作改为 apply 并运行「AI 工具」。",
     noPending: "没有待确认的方案。请先运行一次 chat。",
     expired: "待确认方案已超过 24 小时，已作废。请重新发起对话。",
     discarded: "已丢弃待确认方案。",
@@ -28,7 +28,16 @@
   };
 
   var args = (typeof $argument === "object" && $argument) ? $argument : {};
-  var action = String(args.action || "chat").toLowerCase();
+  var secrets = [];
+  var ops = Object.prototype.hasOwnProperty.call(args, "ops_action");
+  var chat = Object.prototype.hasOwnProperty.call(args, "chat_action");
+  var action = ops ? args.ops_action : args.chat_action;
+  if (typeof action !== "string" || ops === chat || (ops ? !/^(diagnose|test|apply|discard|clear_history)$/.test(action) : action !== "chat")) {
+    finish(T.title, chat && !ops && action === "off" ? "对话已关闭。" : "入口参数无效，请更新插件并重新保存参数。");
+    return;
+  }
+  console.log("Loon AI " + VERSION + " entry=" + (ops ? "ops" : "chat") + " action=" + action +
+    " messageBound=" + Object.prototype.hasOwnProperty.call(args, "message") + " modelSet=" + !!args.model);
 
   function str(value) {
     return value === null || typeof value === "undefined" ? "" : String(value);
@@ -53,10 +62,12 @@
   }
 
   function removeValue(key) {
-    try { $persistentStore.write(undefined, key); } catch (e) {}
+    try { return $persistentStore.write(undefined, key) === true; } catch (e) { return false; }
   }
 
   function finish(title, content, copyText) {
+    content = redact(content);
+    if (copyText) copyText = redact(copyText);
     try {
       if (copyText && typeof $notification !== "undefined" && $notification.post) {
         $notification.post(
@@ -67,14 +78,17 @@
         );
       }
     } catch (notifyError) {
-      console.log("Notification error: " + str(notifyError));
+      console.log("Notification failed");
     }
     $done({ title: title, content: content });
   }
 
   function getEndpoint(base) {
     var value = trim(base).replace(/\/+$/g, "");
-    if (!/^https?:\/\/[^\s\/?#]+(?:\/[^\s?#]*)?$/i.test(value) || /@/.test(value.split("/")[2])) throw new Error(T.badEndpoint + " 请不要在地址中加入查询参数、账号或密码。");
+    var match = /^https?:\/\/(\[[a-f0-9:]+\]|[a-z0-9\u0080-\uffff._-]+)(?::(\d{1,5}))?(?:\/[^\s?#\\]*)?$/i.exec(value);
+    if (!match || /[\x00-\x20\x7f]/.test(value) || (match[2] && (+match[2] < 1 || +match[2] > 65535))) {
+      throw new Error(T.badEndpoint + " 请检查端口，移除查询参数、账号或密码。");
+    }
     if (/\/chat\/completions$/i.test(value)) return value;
     if (/^https?:\/\/[^/]+$/i.test(value)) value += "/v1";
     return value + "/chat/completions";
@@ -95,9 +109,48 @@
   }
 
   function redact(value) {
-    var text = str(value), key = trim(args.api_key).replace(/^Bearer\s+/i, "");
-    if (key) text = text.split(key).join("[已隐藏]");
-    return text.replace(/Bearer\s+[^\s,;]+/gi, "Bearer [已隐藏]");
+    var text = str(value);
+    for (var i = 0; i < secrets.length; i++) {
+      if (secrets[i]) text = text.split(secrets[i]).join("[已隐藏]");
+    }
+    return text.replace(/^\s*\[(Proxy)\][^\n]*(?:\n(?!\s*\[)[^\n]*)*/gim, "[$1] [已隐藏]")
+      .replace(/^.*=\s*(?:http|https|socks5|shadowsocks|trojan|vmess|vless|hysteria2|tuic)\s*,.*$/gim, "[节点已隐藏]")
+      .replace(/Bearer\s+[^\s,;"]+/gi, "Bearer [已隐藏]")
+      .replace(/(?:ss|ssr|vmess|vless|trojan|hysteria2|tuic):\/\/[^\s"]+/gi, "[已隐藏]")
+      .replace(/https?:\/\/[^\s"]*(?:@|\?)[^\s"]*/gi, "[私有链接]")
+      .replace(/((?:password|passwd|token|api[_-]?key|secret|authorization|cookie)["']?\s*[:=]\s*["']?)[^\r\n"']+/gi, "$1[已隐藏]")
+      .replace(/\b(?:sk-[\w-]{8,}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\b/gi, "[已隐藏]");
+  }
+
+  function requestHeaders() {
+    var key = trim(args.api_key);
+    var auth = trim(args.api_auth) || "Bearer";
+    var headers = {"Accept":"application/json", "Content-Type":"application/json"};
+    var names = ["accept", "content-type", "host", "connection", "transfer-encoding", "content-length", "cookie", "proxy-authorization"];
+    function add(name, value) {
+      var lower = name.toLowerCase();
+      if (!/^[a-z0-9_-]+$/i.test(name) || lower === "__proto__" || names.indexOf(lower) >= 0 ||
+          typeof value !== "string" || /[\x00-\x1f\x7f]/.test(value)) throw new Error("请求头名称、值无效或重复。");
+      names.push(lower);
+      headers[name] = value;
+    }
+    if (key) secrets.push(key.replace(/^Bearer\s+/i, ""));
+    if (/^bearer$/i.test(auth)) {
+      if (key) add("Authorization", /^Bearer\s/i.test(key) ? key : "Bearer " + key);
+      else names.push("authorization");
+    } else if (!/^none$/i.test(auth)) {
+      add(auth, key);
+      if (!key) throw new Error("自定义认证需要填写 API Key。");
+    }
+    var extra;
+    try { extra = JSON.parse(trim(args.api_headers) || "{}"); }
+    catch (e) { throw new Error("附加请求头必须是 JSON 对象。"); }
+    if (!extra || typeof extra !== "object" || Array.isArray(extra)) throw new Error("附加请求头必须是 JSON 对象。");
+    Object.keys(extra).forEach(function (name) {
+      add(name, extra[name]);
+      secrets.push(extra[name]);
+    });
+    return headers;
   }
 
   function timeoutMs(fallback) {
@@ -108,7 +161,7 @@
 
   function diagnosticText(meta) {
     if (!meta) return "版本：" + VERSION;
-    return "版本：" + VERSION + "\n接口：" + meta.endpoint + "\n请求策略：" + meta.route +
+    return "版本：" + VERSION + "\n接口：" + meta.endpoint + " (" + meta.alpn + ")\n请求策略：" + meta.route +
       "\nHTTP：" + (meta.status || "无响应") + "\n耗时：" + (meta.elapsed / 1000).toFixed(1) + " 秒\n超时设置：" + (meta.timeout / 1000) + " 秒";
   }
 
@@ -126,7 +179,7 @@
   function getConfigSummary() {
     var config = {};
     try {
-      config = JSON.parse($config.getConfig() || "{}");
+      config = JSON.parse($config.getConfig() || "{}") || {};
     } catch (e) {
       config = {};
     }
@@ -142,12 +195,11 @@
       }
     }
 
-    var builtins = Array.isArray(config.all_buildin_nodes) ? config.all_buildin_nodes.slice(0, 30) : [];
-    var mode = Number(config.running_model);
+    var builtins = Array.isArray(config.all_buildin_nodes) ? config.all_buildin_nodes.filter(function (x) { return typeof x === "string"; }).slice(0, 30) : [];
+    var mode = typeof config.running_model === "number" ? config.running_model : NaN;
     var modeName = mode === 0 ? "全局直连" : (mode === 1 ? "分流模式" : (mode === 2 ? "全局代理" : "未知"));
 
     return {
-      loon_runtime: str(typeof $loon === "undefined" ? "" : $loon),
       running_model: isFinite(mode) ? mode : null,
       running_mode_name: modeName,
       global_proxy: str(config.global_proxy),
@@ -161,21 +213,26 @@
   function requestAPI(method, payload, callback, timeout) {
     var endpoint, node;
     var base = trim(args.api_base);
-    var key = trim(args.api_key);
     var model = trim(args.model);
     try {
       endpoint = getEndpoint(base);
+      if (/^http:/i.test(endpoint) && (trim(args.api_key) || Object.keys(apiHeaders).length > 2)) {
+        throw new Error("使用 API Key 或附加请求头时请填写 HTTPS 地址。");
+      }
       if (method === "GET") endpoint = endpoint.replace(/\/chat\/completions$/i, "/models");
       node = resolveNode();
-      if (method === "POST" && !model) throw new Error("Model is required");
+      if (method === "POST" && !model) throw new Error(T.needConfig);
     } catch (e) {
       callback(e, null, null, null);
       return;
     }
-    var headers = { "Accept": "application/json", "Content-Type": "application/json" };
-    if (key) headers.Authorization = /^Bearer\s/i.test(key) ? key : "Bearer " + key;
+    var alpn = trim(args.api_alpn) || "h1";
+    if (alpn !== "h1" && alpn !== "h2") {
+      callback(new Error("HTTP 协议仅支持 h1 或 h2。"));
+      return;
+    }
     var limit = timeoutMs(timeout || 90000);
-    var options = { url: endpoint, timeout: limit, headers: headers, insecure: false,
+    var options = { url: endpoint, timeout: limit, headers: apiHeaders, alpn: alpn, insecure: false,
       "auto-redirect": false, "auto-cookie": false };
     if (method === "POST") options.body = JSON.stringify(payload);
     if (node) options.node = node;
@@ -185,17 +242,13 @@
       if (called) return;
       called = true;
       var status = response && response.status ? Number(response.status) : 0;
-      var meta = { endpoint: redact(endpoint), route: redact(node || "AUTO（Loon 当前路由）"),
+      var meta = { endpoint: method === "GET" ? "models" : "chat/completions", route: node ? "指定策略" : "AUTO", alpn: alpn,
         status: status, elapsed: Date.now() - started, timeout: limit };
       console.log("Loon AI Assistant " + VERSION + " | " + method + " | " + diagnosticText(meta));
-      if (error) { callback(new Error(redact(error)), response, data, meta); return; }
-      if (status < 200 || status >= 300) {
-        var detail = str(data).slice(0, 1800);
-        try {
-          var parsedError = JSON.parse(str(data));
-          if (parsedError.error && parsedError.error.message) detail = parsedError.error.message;
-        } catch (e) {}
-        callback(new Error("HTTP " + status + (detail ? ": " + redact(detail) : "")), response, data, meta);
+      if (error || !status || status < 200 || status >= 300) {
+        var reason = status && (status < 200 || status >= 300) ? "HTTP " + status :
+          (/timeout|timed out|超时/i.test(str(error)) ? "请求超时" : "网络请求失败");
+        callback(new Error(reason), response, null, meta);
         return;
       }
       callback(null, response, data, meta);
@@ -217,14 +270,11 @@
   function getResponseText(data) {
     var parsed;
     try { parsed = JSON.parse(str(data)); }
-    catch (e) { throw new Error("API response is not JSON: " + str(data).slice(0, 1200)); }
-
-    if (parsed.error) {
-      var errorText = parsed.error.message || JSON.stringify(parsed.error);
-      throw new Error(str(errorText));
-    }
+    catch (e) { throw new Error("接口未返回有效 JSON。"); }
+    if (!parsed || parsed.error) throw new Error("接口返回错误或空响应。");
 
     var choice = parsed.choices && parsed.choices[0] ? parsed.choices[0] : null;
+    if (choice && choice.finish_reason === "length") throw new Error("模型输出被截断，请缩短请求。");
     var content = choice && choice.message ? choice.message.content : null;
     if (Array.isArray(content)) {
       var pieces = [];
@@ -233,7 +283,7 @@
       }
       content = pieces.join("\n");
     }
-    if (typeof content !== "string" || !content) {
+    if (typeof content !== "string" || !trim(content)) {
       throw new Error("No choices[0].message.content found in API response.");
     }
     return content;
@@ -242,14 +292,15 @@
   function parseModelJSON(content) {
     var text = trim(content);
     text = text.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "");
-    var first = text.indexOf("{");
-    var last = text.lastIndexOf("}");
-    if (first < 0 || last <= first) throw new Error(T.badResponse);
-    return JSON.parse(text.substring(first, last + 1));
+    return JSON.parse(text, function (key, value) {
+      return typeof value === "string" ? redact(value) : value;
+    });
   }
 
   function validatePlan(data) {
-    if (!data || typeof data !== "object") throw new Error(T.badResponse);
+    if (!data || typeof data !== "object" || Array.isArray(data) ||
+        (data.actions !== undefined && !Array.isArray(data.actions)) ||
+        (data.config_edits !== undefined && !Array.isArray(data.config_edits))) throw new Error(T.badResponse);
 
     var reply = trim(data.reply || data.assistant_message || data.message || "");
     var sourceActions = Array.isArray(data.actions) ? data.actions : [];
@@ -261,12 +312,12 @@
       if (type === "set_policy") {
         var group = trim(item.group);
         var policy = trim(item.policy);
-        if (!group || !policy || group.length > 128 || policy.length > 128) {
+        if (typeof item.group !== "string" || typeof item.policy !== "string" || !group || !policy || group.length > 128 || policy.length > 128) {
           throw new Error("Invalid set_policy action in model response.");
         }
         actions.push({ type: type, group: group, policy: policy });
       } else if (type === "set_running_model") {
-        var model = Number(item.model);
+        var model = item.model;
         if (model !== 0 && model !== 1 && model !== 2) {
           throw new Error("Invalid set_running_model action in model response.");
         }
@@ -288,15 +339,16 @@
         throw new Error("Unsupported config section: " + section);
       }
       if (operation !== "append") {
-        throw new Error("Only append config edits are supported in v0.1. For deletion or replacement, paste the current section into the chat first.");
+        throw new Error("Only append config edits are supported in v0.2. For deletion or replacement, paste the current section into the chat first.");
       }
-      if (!trim(text) || text.length > MAX_EDIT_LENGTH) {
+      if (!trim(text) || /^\s*\[/m.test(text) || text.length > MAX_EDIT_LENGTH) {
         throw new Error("Invalid or oversized config edit.");
       }
       edits.push({ section: section, operation: operation, text: text });
     }
 
     var notes = Array.isArray(data.notes) ? data.notes.slice(0, 8).map(function (x) { return str(x).slice(0, 500); }) : [];
+    if (!reply && !actions.length && !edits.length) throw new Error(T.badResponse);
     if (!reply) reply = "方案已生成，请检查待确认操作。";
 
     return { reply: reply, actions: actions, config_edits: edits, notes: notes };
@@ -325,7 +377,7 @@
     if (plan.actions.length) {
       output += "\n\n待确认的可执行操作：\n";
       for (var i = 0; i < plan.actions.length; i++) output += (i + 1) + ". " + describeAction(plan.actions[i]) + "\n";
-      output += "\n确认执行：把插件 Action 改为 apply，再运行一次。";
+      output += "\n确认执行：将工具操作改为 apply，再运行「AI 工具」。";
     }
     if (plan.config_edits.length) {
       output += "\n\n需要手动添加的配置片段：\n";
@@ -358,7 +410,7 @@
       "Only propose set_policy when both group and target policy are grounded in the supplied summary or user-provided details. The script will validate them against Loon before applying.",
       "For text edits, use config_edits items shaped like {\"section\":\"Rule\",\"operation\":\"append\",\"text\":\"exact Loon config lines\"}.",
       "Allowed config sections: General, Rule, Rewrite, Proxy Group, Host, Remote Proxy, Remote Filter.",
-      "Only use operation=append. For delete/replace/modify requests, explain that v0.1 cannot write or apply those changes; do not guess existing lines or return replacement operations.",
+      "Only use operation=append. For delete/replace/modify requests, explain that v0.2 cannot write or apply those changes; do not guess existing lines or return replacement operations.",
       "Never put API keys, passwords, UUIDs, subscription URLs containing tokens, or other secrets into config_edits.",
       "Do not generate Script, MITM, Plugin, or IP Rewrite sections in this version. Do not generate executable JavaScript.",
       "If details are missing, ask one focused question in reply and return empty actions/config_edits.",
@@ -368,7 +420,7 @@
   }
 
   function runChat() {
-    var message = trim(args.message);
+    var message = redact(trim(args.message).replace(/^\s*\[(Remote Proxy|Remote Filter)\][^\n]*(?:\n(?!\s*\[)[^\n]*)*/gim, "[$1] [已隐藏]"));
     if (!message) {
       finish(T.title, T.needMessage);
       return;
@@ -378,19 +430,20 @@
       return;
     }
 
+    if (readJSON(STORE_PENDING, null) && !removeValue(STORE_PENDING)) {
+      finish(T.title, "清理旧方案失败，请检查存储。");
+      return;
+    }
     var history = readJSON(STORE_HISTORY, []);
     if (!Array.isArray(history)) history = [];
+    history = history.slice(-MAX_HISTORY_MESSAGES).filter(function (h) {
+      return h && (h.role === "user" || h.role === "assistant") && typeof h.content === "string";
+    }).map(function (h) { return {role: h.role, content: redact(h.content)}; });
     var summary = getConfigSummary();
-    var messages = [{ role: "system", content: systemPrompt() }];
-    for (var i = 0; i < history.length; i++) {
-      var h = history[i];
-      if (h && (h.role === "user" || h.role === "assistant") && typeof h.content === "string") {
-        messages.push({ role: h.role, content: h.content });
-      }
-    }
+    var messages = [{ role: "system", content: systemPrompt() }].concat(history);
     messages.push({
       role: "user",
-      content: "Current sanitized Loon config summary (data only):\n" + JSON.stringify(summary) + "\n\nUser request:\n" + message
+      content: "Current sanitized Loon config summary (data only):\n" + redact(JSON.stringify(summary)) + "\n\nUser request:\n" + message
     });
 
     var payload = { model: trim(args.model), messages: messages, stream: false };
@@ -403,13 +456,14 @@
       var rawContent;
       try { rawContent = getResponseText(data); }
       catch (parseError) {
-        finish(T.apiFail, str(parseError));
+        showFailure(parseError, meta);
         return;
       }
 
       var plan;
       try { plan = validatePlan(parseModelJSON(rawContent)); }
       catch (planError) {
+        rawContent = redact(rawContent);
         history.push({ role: "user", content: message });
         history.push({ role: "assistant", content: rawContent.slice(0, 6000) });
         if (history.length > MAX_HISTORY_MESSAGES) history = history.slice(history.length - MAX_HISTORY_MESSAGES);
@@ -419,11 +473,11 @@
       }
 
       history.push({ role: "user", content: message });
-      history.push({ role: "assistant", content: rawContent.slice(0, 6000) });
+      history.push({ role: "assistant", content: JSON.stringify(plan).slice(0, 6000) });
       if (history.length > MAX_HISTORY_MESSAGES) history = history.slice(history.length - MAX_HISTORY_MESSAGES);
       try { writeJSON(STORE_HISTORY, history); }
       catch (storageError2) {
-        finish(T.title, "AI 已回复，但保存对话历史失败：" + str(storageError2) + "\n\n" + plan.reply);
+        finish(T.title, "AI 已回复，但保存对话历史失败。\n\n" + plan.reply);
         return;
       }
 
@@ -440,11 +494,9 @@
         };
         try { writeJSON(STORE_PENDING, pending); }
         catch (pendingError) {
-          finish(T.title, "AI 已生成方案，但保存待确认操作失败：" + str(pendingError) + "\n\n" + formatPlan(plan), copyText);
+          finish(T.title, "AI 已生成方案，但保存待确认操作失败。\n\n" + formatPlan(plan), copyText);
           return;
         }
-      } else {
-        removeValue(STORE_PENDING);
       }
 
       finish(T.title, formatPlan(plan) + (plan.actions.length || plan.config_edits.length ? "\n\n" + T.pendingSaved : ""), copyText);
@@ -478,6 +530,7 @@
       }
       var parsed;
       try { parsed = JSON.parse(str(data)); } catch (e) {}
+      if (!parsed || parsed.error) { showFailure(new Error("模型列表响应无效。"), meta); return; }
       var models = parsed && Array.isArray(parsed.data) ? parsed.data : [];
       var ids = models.map(function (m) { return m && m.id; }).filter(function (id) { return typeof id === "string"; });
       var detail = ids.length ? "返回模型数量：" + ids.length + "\n模型示例：" + ids.slice(0, 8).join(", ") : "已收到响应，但未识别到标准模型列表。";
@@ -492,13 +545,15 @@
       finish(T.title, T.noPending);
       return;
     }
-    if (!pending.created_at || Date.now() - Number(pending.created_at) > 24 * 60 * 60 * 1000) {
+    if (typeof pending.created_at !== "number" || pending.created_at > Date.now() || Date.now() - Number(pending.created_at) > 24 * 60 * 60 * 1000) {
       removeValue(STORE_PENDING);
       finish(T.title, T.expired);
       return;
     }
 
-    var actions = Array.isArray(pending.actions) ? pending.actions : [];
+    var actions;
+    try { actions = validatePlan(pending).actions; }
+    catch (e) { finish(T.title, "待确认方案无效，请重新生成。"); return; }
     var copyText = str(pending.copy_text);
     if (!actions.length) {
       finish(T.title, T.noActions + (pending.reply ? "\n\nAI 说明：" + pending.reply : ""), copyText);
@@ -520,6 +575,7 @@
       }
       var item = actions[index];
       if (item.type === "set_running_model") {
+        if ([0, 1, 2].indexOf(summary.running_model) < 0) { fail("无法读取原运行模式。"); return; }
         if (item.model !== 0 && item.model !== 1 && item.model !== 2) {
           fail("运行模式参数无效。");
           return;
@@ -532,7 +588,7 @@
         fail("发现不支持的操作类型：" + str(item.type));
         return;
       }
-      if (groups.length && groups.indexOf(item.group) < 0) {
+      if (groups.indexOf(item.group) < 0) {
         fail("当前配置中不存在策略组「" + item.group + "」。");
         return;
       }
@@ -548,33 +604,44 @@
           validateNext();
         });
       } catch (e2) {
-        fail("读取策略组「" + item.group + "」失败：" + str(e2));
+        fail("读取策略组「" + item.group + "」失败。");
       }
     }
 
     function executeActions() {
+      var current = readJSON(STORE_PENDING, null);
+      if (!current || !pending.id || current.id !== pending.id || !removeValue(STORE_PENDING)) {
+        finish(T.title, "待确认方案已变更或存储失败，未执行。");
+        return;
+      }
       var rollback = [];
       var failed = "";
       for (var i = 0; i < actions.length; i++) {
         var item = actions[i];
         var ok = false;
-        if (item.type === "set_policy") {
-          var previousPolicy = str($config.getSelectedPolicy(item.group));
-          if (previousPolicy === item.policy) {
-            ok = true;
-          } else {
-            ok = $config.setSelectPolicy(item.group, item.policy) === true;
-            if (ok) rollback.push({ type: "set_policy", group: item.group, previous: previousPolicy });
+        try {
+          if (item.type === "set_policy") {
+            var previousPolicy = str($config.getSelectedPolicy(item.group));
+            if (!previousPolicy) throw new Error("Missing previous policy");
+            if (previousPolicy === item.policy) {
+              ok = true;
+            } else {
+              ok = $config.setSelectPolicy(item.group, item.policy) === true;
+              if (ok) rollback.push({ type: "set_policy", group: item.group, previous: previousPolicy });
+            }
+          } else if (item.type === "set_running_model") {
+            var previousMode = summary.running_model;
+            if (previousMode === item.model) {
+              ok = true;
+            } else {
+              ok = $config.setRunningModel(item.model) === true;
+              if (ok) {
+                rollback.push({ type: "set_running_model", previous: previousMode });
+                summary.running_model = item.model;
+              }
+            }
           }
-        } else if (item.type === "set_running_model") {
-          var previousMode = Number(summary.running_model);
-          if (previousMode === item.model) {
-            ok = true;
-          } else {
-            ok = $config.setRunningModel(item.model) === true;
-            if (ok) rollback.push({ type: "set_running_model", previous: previousMode });
-          }
-        }
+        } catch (e) { ok = false; }
         if (!ok) {
           failed = describeAction(item);
           break;
@@ -592,11 +659,10 @@
             }
           } catch (rollbackError) { rollbackOk = false; }
         }
-        fail((rollbackOk ? T.rollback : T.partial) + "\n失败操作：" + failed);
+        finish(T.title, (rollbackOk ? T.rollback : T.partial) + "\n失败操作：" + failed + "\n请检查实际状态并重新生成方案。");
         return;
       }
 
-      removeValue(STORE_PENDING);
       var result = T.applied + "\n\n已执行：\n";
       for (var j = 0; j < actions.length; j++) result += (j + 1) + ". " + describeAction(actions[j]) + "\n";
       if (pending.config_edits && pending.config_edits.length) {
@@ -608,6 +674,12 @@
     validateNext();
   }
 
+  var apiHeaders;
+  if (action === "chat" || action === "test" || action === "diagnose") {
+    try { apiHeaders = requestHeaders(); }
+    catch (e) { finish(T.apiFail, str(e)); return; }
+  }
+
   if (action === "diagnose") {
     runDiagnose();
   } else if (action === "test") {
@@ -615,11 +687,9 @@
   } else if (action === "apply") {
     applyPending();
   } else if (action === "discard") {
-    removeValue(STORE_PENDING);
-    finish(T.title, T.discarded);
+    finish(T.title, removeValue(STORE_PENDING) ? T.discarded : "丢弃方案失败。");
   } else if (action === "clear_history") {
-    removeValue(STORE_HISTORY);
-    finish(T.title, T.historyCleared);
+    finish(T.title, removeValue(STORE_HISTORY) ? T.historyCleared : "清空历史失败。");
   } else {
     runChat();
   }
