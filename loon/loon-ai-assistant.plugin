@@ -14,4 +14,4 @@ action = select,"chat","diagnose","test","apply","discard","clear_history",type=
 message = input,"",type=string,tag=消息,desc=例如「帮我分析当前策略组的选择」
 
 [Script]
-generic script-path=https://cdn.jsdelivr.net/gh/kazeyo666/some-script@main/loon/loon-ai-assistant.js, argument={api_base,api_key,model,api_node,api_timeout,action,message}, timeout=300, tag=AI 对话
+generic script-path=https://cdn.jsdelivr.net/gh/kazeyo666/some-script@d5391d90ce0e4094d3ee8028b1312e4ca8f21643/loon/loon-ai-assistant.js, argument={api_base,api_key,model,api_node,api_timeout,action,message}, timeout=300, tag=AI 对话
