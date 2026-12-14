@@ -1,8 +1,12 @@
-# v0.3.0 验证报告
+# v0.3.1 验证报告
 
 **范围为 Node.js v22.22.1 的 VM 模拟和静态检查。没有接入真实 Loon、真实密钥或模型服务。**
 
-## inspect 验证
+## 通知复制
+
+Mock 核对 clipboard 与脱敏报告一致、通知正文不包含报告、无通知接口或抛异常时仍显示报告。iOS 前台通知是否出现、点击复制和长报告粘贴完整性待真机验证。
+
+## 0.3.0 inspect 验证
 
 在 0.2.0 基线上原有 25 项通过，新增 3 项失败。接入 inspect 后 28 项全部通过。Mock 验证了不发送 HTTP、不改变配置和持久化内容、不展示原始值、区分空对象与失败、异常分组隔离、超时后忽略迟到回调。计时器由测试手动触发，未实测设备耗时。
 
@@ -43,7 +47,7 @@ SHA-256 为 `020732b9fb70992a48dee8cf651a96828c64970c92287b3e0128b8e96e886600`�
 
 ## 最终模拟结果
 
-运行 `node tests/p0.test.js`，28 项通过，0 项失败。以下为测试程序输出摘录。
+运行 `node tests/p0.test.js`，29 项通过，0 项失败。以下为测试程序输出摘录。
 
 ```text
 ok 1 - Test body identical for empty, nonempty, delimiter and long Message
@@ -74,7 +78,8 @@ ok 25 - async callbacks complete exactly once
 ok 26 - inspect reports structure and group counts locally, with no credentials or names
 ok 27 - inspect distinguishes API failure, empty object, and per-group failure
 ok 28 - inspect handles missing and late callbacks without double completion
-# tests 28
-# pass 28
+ok 29 - inspect keeps the report visible if notification posting fails
+# tests 29
+# pass 29
 # fail 0
 ```
