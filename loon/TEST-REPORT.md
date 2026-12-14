@@ -1,0 +1,71 @@
+# v0.2.0 验证报告
+
+**范围为 Node.js v22.22.1 的 VM 模拟和静态检查。没有接入真实 Loon、真实密钥或模型服务。**
+
+## 对照实验
+
+仓库基线 72e1604 仅有 .plugin 和 JS，未提供另一个双入口 LPX。基线首批 15 项中 5 项通过，10 项失败，其中包含新需求和缺失的发行文件。基线和修复版均以 mock 作为模型名。在 $httpClient.post 的 options.body 边界捕获字符串，分别使用空消息、hello、带中文及分隔符的消息和 7000 字符消息。两个版本的四次调用均逐字节等于下列内容，无尾随换行。
+
+```json
+{"model":"mock","messages":[{"role":"user","content":"Reply with exactly the word pong."}],"stream":false}
+```
+
+SHA-256 为 `020732b9fb70992a48dee8cf651a96828c64970c92287b3e0128b8e96e886600`。此结果只覆盖脚本提交给模拟客户端的 Body。未捕获 iOS 网络流量。
+
+已定位到基线插件将 message 绑定给所有操作，未知 action 回落到 chat。无法据此判定 Loon 解析异常或网络超时原因。新版按入口绑定参数，通过抛错 getter 验证 Test 不读 Message。仅模拟声明的对象传参，不模拟 Loon 内部解析器。
+
+## API 核查
+
+| 核查项 | 采用方式与边界 |
+| --- | --- |
+| Generic、插件对象、$argument | 两条手动 Generic，沿用官方兼容语法 argument={...}，缺失或混用选择器拒绝执行。 |
+| $environment | params 可缺省。SELECTED 读取 node、nodeInfo 或 policyGroup。nodeInfo 字段形式待实机核对。 |
+| $httpClient | get/post，毫秒 timeout，alpn 使用 h1/h2，关闭自动跳转、Cookie 和不可信证书。读取 response.status，回调去重。 |
+| $persistentStore | read 与 write，单键删除使用 write(undefined, key)。未调用全局清空。 |
+| $notification | post 的 clipboard 附件，仅在有手动配置片段时使用。 |
+| $config | getConfig、getSelectedPolicy、异步 getSubPolicies、setSelectPolicy、setRunningModel。只取有限摘要，未调用主配置文件读写接口。 |
+| $done | Generic 返回 title 和 content。验证同步和延迟回调只完成一次。 |
+
+依据 [Script API](https://nsloon.app/docs/Script/script_api/)、[Generic Script](https://nsloon.app/docs/Script/script_v2/)、[插件](https://nsloon.app/docs/Plugin/)和[官方配置摘要示例](https://github.com/Loon0x00/LoonExampleConfig/blob/master/Script/script_API.md)。
+
+## 设备验收清单（未执行）
+
+1. 记录 Loon build、系统版本、插件名和运行版本。确认两个入口都显示。点击「AI 工具」应记录 entry=ops、action=test、messageBound=false。
+2. 用同一测试模型和路由，Message 为空和非空分别运行 test，比较状态码、耗时及 pong。若未出现入口日志，检查脚本下载和参数解析。若已有请求日志，分别对照服务商请求记录、策略、协议、超时，禁止分享密钥或原始请求头。
+3. 对照 h1/h2、AUTO/SELECTED、完整路径、附加头及不同认证。核对 diagnose 与 test 的独立响应，区分不支持 /models 和实际对话失败。
+4. 验证多轮历史跨运行保存、clear_history、通知复制和 discard。在可恢复的测试配置中人工核对后再试 apply、失效及失败回滚。验证完成后恢复原配置。
+
+## 最终模拟结果
+
+运行 `node tests/p0.test.js`，25 项通过，0 项失败。以下为测试程序输出摘录。
+
+```text
+ok 1 - Test body identical for empty, nonempty, delimiter and long Message
+ok 2 - two Generic entries with disjoint selectors
+ok 3 - ops never accesses Message, logs only safe diagnostics
+ok 4 - ambiguous and unknown actions fail closed
+ok 5 - diagnose GET, selected node, explicit endpoint and timeouts
+ok 6 - HTTP settings, custom auth, custom headers and no auth
+ok 7 - reject malformed URLs, header injection and conflicting auth
+ok 8 - network failures, HTTP classifications, no retry or duplicate done
+ok 9 - malformed JSON and truncated completions never create plans
+ok 10 - secrets excluded from prompt, history, output, clipboard and logs
+ok 11 - multi-turn history bounded and clearable
+ok 12 - explicit apply only, no replay, discard and expiry
+ok 13 - untrusted action or stale plan cannot execute
+ok 14 - rollback on false and exception
+ok 15 - distribution mirrors match
+ok 16 - sensitive summary, pasted config and provider errors do not leak
+ok 17 - invalid plans and mode coercion rejected, no injected config sections
+ok 18 - clipboard suggestions do not mutate configuration
+ok 19 - storage failure cannot falsely confirm deletion or allow replay
+ok 20 - route without selected node and malformed diagnostic JSON
+ok 21 - short header values do not corrupt model JSON fields
+ok 22 - endpoint forms and request defaults, no authentication over plaintext
+ok 23 - disabled chat and missing target perform no operations
+ok 24 - all operations isolated at manifest boundary and script URL pinned
+ok 25 - async callbacks complete exactly once
+# tests 25
+# pass 25
+# fail 0
+```

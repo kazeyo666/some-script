@@ -6,6 +6,9 @@ on:
     paths:
       - loon/loon-ai-assistant.js
       - loon/loon-ai-assistant.plugin
+      - loon/Loon-AI-Assistant.lpx
+      - loon/loon-ai-assistant.txt
+      - loon/tests/**
       - .github/workflows/loon-ai.yml
   workflow_dispatch:
 
@@ -35,17 +38,22 @@ jobs:
           sed -i -E "s|^#!name = .*|#!name = Loon AI Assistant v$version|; s|^generic script-path=[^,]+,|generic script-path=$url,|" "$plugin"
           grep -Fx "#!name = Loon AI Assistant v$version" "$plugin"
           grep -F "generic script-path=$url," "$plugin"
+          cp "$plugin" loon/Loon-AI-Assistant.lpx
+          cp "$js" loon/loon-ai-assistant.txt
+          node loon/tests/p0.test.js
 
       - name: Publish changed plugin
         run: |
-          plugin=loon/loon-ai-assistant.plugin
-          if ! git diff --quiet -- "$plugin"; then
+          files=(loon/loon-ai-assistant.plugin loon/Loon-AI-Assistant.lpx loon/loon-ai-assistant.txt)
+          if ! git diff --quiet -- "${files[@]}"; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git commit -m "Sync Loon AI Assistant plugin with script version" -- "$plugin"
+            git commit -m "Sync Loon AI Assistant plugin with script version" -- "${files[@]}"
             git push origin HEAD:main
           fi
 
       - name: Refresh plugin on jsDelivr
         run: |
-          curl -fsS --retry 3 --max-time 30 'https://purge.jsdelivr.net/gh/kazeyo666/some-script@main/loon/loon-ai-assistant.plugin'
+          for file in loon-ai-assistant.plugin Loon-AI-Assistant.lpx loon-ai-assistant.txt; do
+            curl -fsS --retry 3 --max-time 30 "https://purge.jsdelivr.net/gh/kazeyo666/some-script@main/loon/$file"
+          done
