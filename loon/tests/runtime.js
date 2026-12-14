@@ -33,7 +33,7 @@ function runtime() {
       $argument: args, $environment:{params:opts.params}, $config:config,
       $httpClient:{get:send('GET'), post:send('POST')},
       $persistentStore:{read:k=>store[k], write:(v,k)=>{
-        if (opts.failWrite) return false
+        if (opts.failWrite || opts.failKey === k) return false
         if (v === undefined) delete store[k]
         else store[k] = v
         return true

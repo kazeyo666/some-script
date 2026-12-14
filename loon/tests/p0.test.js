@@ -279,7 +279,8 @@ function policyFixture() {
   r.config.getConfig=()=>JSON.stringify({all_buildin_nodes:names,all_policy_groups:['Route'],
     policy_select:{Route:'Node-2',Other:'outside-only-marker',Old:'retired'},ssid:'wifi-secret',
     final:'Route',global_proxy:'Route',running_model:1,mitm_h2_enable:true})
-  r.config.getSelectedPolicy=()=> 'Node-12'
+  r.config.setSelectPolicy('Route','Node-12')
+  r.changes.length=0
   r.config.getSubPolicies=(_,cb)=>cb(JSON.stringify(names.slice(0,11)))
   return r
 }
@@ -358,7 +359,8 @@ test('selection stays exact when model supplies a padded name',()=>{
 })
 test('chat excludes private links, SSID aliases, raw proxy definitions and credential labels',()=>{
   const r=runtime()
-  r.config.getConfig=()=>JSON.stringify({all_policy_groups:['G'],running_model:1,ssid:'home-wifi',policy_select:{G:'A'}})
+  const getConfig=r.config.getConfig
+  r.config.getConfig=()=>JSON.stringify({...JSON.parse(getConfig()),ssid:'home-wifi',policy_select:{G:r.config.getSelectedPolicy('G')}})
   r.config.getSubPolicies=(_,cb)=>cb(JSON.stringify(['A','B','home-wifi','https://example.org/sub','Node = socks5, host, 99, user, secret','password=secret','secret-123']))
   chat(r)
   assert.deepEqual(summaryOf(r.requests[0]).sub_policies.G,['A','B'])
@@ -369,7 +371,8 @@ test('chat excludes private links, SSID aliases, raw proxy definitions and crede
 test('11 object policies use the field matching both selection sources, with no object payloads',()=>{
   for(const key of ['name','policyName','node_name','tag']){
     const r=policyFixture()
-    r.config.getSelectedPolicy=()=> 'Node-2'
+    r.config.setSelectPolicy('Route','Node-2')
+    r.changes.length=0
     const options=Array.from({length:11},(_,i)=>({[key]:'Node-'+(i+1),server:'private-host',password:'private-password',type:'proxy'}))
     r.config.getSubPolicies=(_,cb)=>cb(JSON.stringify(options))
     const report=r.invoke('inspect')
@@ -380,7 +383,7 @@ test('11 object policies use the field matching both selection sources, with no 
     assert.equal(summaryOf(r.requests[0]).sub_policies.Route.length,11)
     assert.doesNotMatch(JSON.stringify([r.requests[0].body,r.notifications,r.logs,r.store]),/private-host|private-password/)
     assert.deepEqual(r.changes,[])
-    r.invoke('apply'); assert.deepEqual(r.changes,['Node-11'])
+    assert.match(r.invoke('apply').content,/核验通过/); assert.deepEqual(r.changes,['Node-11'])
   }
 })
 test('unknown or ambiguous policy fields are reported without guessing or exposing values',()=>{
@@ -602,4 +605,117 @@ test('local policy check identifies unknown targets and respects pasted groups',
   assert.match(out.content,/第 6 行.*未核实/)
   assert.doesNotMatch(out.content,/第 [45] 行.*未核实/)
   assert.equal(r.requests.length,0)
+})
+
+const undoKey='loon_ai_assistant_undo_v1'
+const modePlan=model=>JSON.stringify({reply:'mode',actions:[{type:'set_running_model',model}]})
+const nodePlan=policy=>JSON.stringify({reply:'node',actions:[{type:'set_policy',group:'G',policy}]})
+test('verified changes show before/after and undo once in reverse, without HTTP',()=>{
+  assert.match(plugin,/^ops_action = .*"undo"/m)
+  const r=runtime();chat(r)
+  const out=r.invoke('apply')
+  assert.match(out.content,/核验通过/)
+  assert.match(out.content,/A.*→.*B/)
+  assert.match(out.content,/分流模式.*→.*全局代理/)
+  assert.doesNotMatch(r.store[undoKey],/secret-123|hello/)
+  assert.deepEqual(r.changes,['B',2])
+  const undo=r.invoke('undo',{api_headers:'bad',model:'',api_key:''})
+  assert.match(undo.content,/已撤销.*核验通过/)
+  assert.deepEqual(r.changes,['B',2,1,'A'])
+  assert.equal(r.config.getSelectedPolicy('G'),'A')
+  assert.equal(JSON.parse(r.config.getConfig()).running_model,1)
+  assert.match(r.invoke('undo').content,/没有可撤销/)
+  assert.equal(r.requests.length,1)
+})
+test('true from setter with stale state is not success and reverts earlier changes',()=>{
+  const r=runtime();chat(r)
+  r.config.setRunningModel=()=>true
+  const out=r.invoke('apply')
+  assert.match(out.content,/核验失败/)
+  assert.match(out.content,/回滚/)
+  assert.deepEqual(r.changes,['B','A'])
+  assert(!r.store[undoKey])
+})
+test('refuse mode drift before apply and before undo, no partial writes',()=>{
+  const r=runtime();chat(r);r.config.setRunningModel(0)
+  r.invoke('apply');assert.deepEqual(r.changes,[0])
+  chat(r);r.invoke('apply');r.config.setRunningModel(1)
+  assert.match(r.invoke('undo').content,/未执行/)
+  assert.deepEqual(r.changes,[0,'B',2,1])
+})
+test('undo refuses a missing original option, a manual selection or an expired record',()=>{
+  for(const change of ['missing','changed','expired']){
+    const r=runtime();chat(r);r.invoke('apply')
+    if(change==='missing') r.config.getSubPolicies=(_,cb)=>cb('["B"]')
+    if(change==='changed') r.config.getSelectedPolicy=()=> 'A'
+    if(change==='expired') r.store[undoKey]=JSON.stringify({...JSON.parse(r.store[undoKey]),created_at:1})
+    assert.match(r.invoke('undo').content,/未执行|过期/)
+    assert.deepEqual(r.changes,['B',2])
+  }
+})
+test('only latest actual change can be undone and no-op does not erase it',()=>{
+  const r=runtime()
+  chat(r,nodePlan('B'));r.invoke('apply')
+  chat(r,modePlan(2));r.invoke('apply')
+  chat(r,modePlan(2));assert.match(r.invoke('apply').content,/无需修改/)
+  r.invoke('undo');r.invoke('undo')
+  assert.deepEqual(r.changes,['B',2,1])
+})
+test('failed undo restores pre-undo state and reports rollback verification failures',()=>{
+  const r=runtime();chat(r);r.invoke('apply')
+  r.config.setSelectPolicy=()=>false
+  const out=r.invoke('undo')
+  assert.match(out.content,/回滚/)
+  assert.deepEqual(r.changes,['B',2,1,2])
+  assert.equal(r.config.getSelectedPolicy('G'),'B')
+  const q=runtime();chat(q)
+  const real=q.config.setSelectPolicy
+  q.config.setSelectPolicy=(group,name)=>name==='A'?true:real(group,name)
+  q.config.setRunningModel=()=>false
+  assert.match(q.invoke('apply').content,/回滚.*未能|回滚.*未通过/)
+})
+test('undo avoids double execution on repeated callbacks, preserves an independent pending plan',()=>{
+  const r=runtime();chat(r,nodePlan('B'));r.invoke('apply')
+  chat(r,modePlan(0))
+  const pending=r.store.loon_ai_assistant_pending_v1
+  r.config.getSubPolicies=(_,cb)=>{cb('["A","B"]');cb('["A","B"]')}
+  r.invoke('undo')
+  assert.deepEqual(r.changes,['B','A'])
+  assert.equal(r.store.loon_ai_assistant_pending_v1,pending)
+})
+test('undo supports object options when live selection matches, requires original only once',()=>{
+  const r=runtime()
+  r.config.getSubPolicies=(_,cb)=>cb('[{"name":"A"},{"name":"B"}]')
+  chat(r,nodePlan('B')); assert.match(r.invoke('apply').content,/核验通过/)
+  assert.match(r.invoke('undo').content,/已撤销/)
+  assert.deepEqual(r.changes,['B','A'])
+})
+test('never overwrite third-party values during rollback and invalidate obsolete undo',()=>{
+  const r=runtime()
+  chat(r,modePlan(0));r.invoke('apply')
+  chat(r,nodePlan('B'))
+  r.config.setSelectPolicy=(_,target)=>{
+    r.changes.push(target)
+    r.config.getSelectedPolicy=()=> 'C'
+    return true
+  }
+  assert.match(r.invoke('apply').content,/回滚核验未通过/)
+  assert.deepEqual(r.changes,[0,'B'])
+  assert(!r.store[undoKey])
+})
+test('undo record write error is reported and never presented as undoable',()=>{
+  const r=runtime()
+  chat(r,nodePlan('B'))
+  const out=r.invoke('apply',{}, {failKey:undoKey})
+  assert.match(out.content,/撤销记录保存失败/)
+  assert.deepEqual(r.changes,['B'])
+  assert(!r.store[undoKey])
+})
+test('a failed setter that changed state is also rolled back and verified',()=>{
+  const r=runtime()
+  chat(r,nodePlan('B'))
+  const set=r.config.setSelectPolicy
+  r.config.setSelectPolicy=(group,name)=>{set(group,name);return false}
+  assert.match(r.invoke('apply').content,/回滚核验通过/)
+  assert.deepEqual(r.changes,['B','A'])
 })

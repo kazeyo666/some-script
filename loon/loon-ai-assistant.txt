@@ -3,7 +3,8 @@
 
   var STORE_HISTORY = "loon_ai_assistant_history_v1";
   var STORE_PENDING = "loon_ai_assistant_pending_v1";
-  var VERSION = "0.5.0";
+  var STORE_UNDO = "loon_ai_assistant_undo_v1";
+  var VERSION = "0.6.0";
   var MAX_HISTORY_MESSAGES = 16;
   var MAX_MESSAGE_LENGTH = 6000;
   var CONFIG_SECTIONS = ["General", "Rule", "Rewrite", "Proxy Group", "Host", "Remote Proxy", "Remote Filter"];
@@ -21,10 +22,7 @@
     historyCleared: "已清空本插件保存的对话历史。",
     apiOk: "API 连接成功",
     apiFail: "API 连接失败",
-    applied: "已应用已确认的 Loon 操作。",
-    noActions: "此方案没有可通过 Loon 官方 API 自动执行的操作。配置文本仍需手动复制到对应配置段。",
-    rollback: "执行过程中发生错误，已尝试回滚本次已执行的操作。",
-    partial: "执行过程中发生错误；请检查当前策略状态。自动回滚未能保证完全成功。"
+    noActions: "此方案没有可通过 Loon 官方 API 自动执行的操作。配置文本仍需手动复制到对应配置段。"
   };
 
   var args = (typeof $argument === "object" && $argument) ? $argument : {};
@@ -41,7 +39,7 @@
   var preset = "";
   if (chat && action === "节点清单") preset = "只读。逐组列出可选节点，每行一项，标明当前选择。不要生成修改方案。";
   if (chat && action === "策略检查") preset = "只读。检查运行模式、当前选择与策略映射，优先说明异常和缺失数据。不要生成修改方案。";
-  if (typeof action !== "string" || ops === chat || (ops ? !/^(inspect|diagnose|test|apply|discard|clear_history)$/.test(action) : action !== "chat" && !preset && !configMode)) {
+  if (typeof action !== "string" || ops === chat || (ops ? !/^(inspect|diagnose|test|apply|undo|discard|clear_history)$/.test(action) : action !== "chat" && !preset && !configMode)) {
     finish(T.title, chat && !ops && action === "off" ? "对话已关闭。" : "入口参数无效，请更新插件并重新保存参数。");
     return;
   }
@@ -676,6 +674,7 @@
     var reply = trim(data.reply || data.assistant_message || data.message || "");
     var sourceActions = Array.isArray(data.actions) ? data.actions : [];
     var actions = [];
+    var hasMode = false;
 
     for (var i = 0; i < sourceActions.length; i++) {
       var item = sourceActions[i] || {};
@@ -688,6 +687,8 @@
         }
         actions.push({ type: type, group: group, policy: policy });
       } else if (type === "set_running_model") {
+        if (hasMode) throw new Error("Duplicate mode change");
+        hasMode = true;
         var model = item.model;
         if (model !== 0 && model !== 1 && model !== 2) {
           throw new Error("Invalid set_running_model action in model response.");
@@ -887,6 +888,7 @@
           created_at: Date.now(),
           actions: plan.actions,
           expected_policies: expected,
+          expected_mode: summary.running_model,
           config_edits: plan.config_edits,
           notes: plan.notes,
           reply: plan.reply,
@@ -1025,15 +1027,37 @@
     }, 30000);
   }
 
+  function readStep(step) {
+    try {
+      if (step.group) return $config.getSelectedPolicy(step.group);
+      var config = readConfig();
+      return config && config.running_model;
+    } catch (e) { return null; }
+  }
+
+  function writeStep(step, value) {
+    try {
+      return (step.group ? $config.setSelectPolicy(step.group, value) : $config.setRunningModel(value)) === true;
+    } catch (e) { return false; }
+  }
+
+  function describeStep(step) {
+    var modes = ["全局直连", "分流模式", "全局代理"];
+    if (step.group) return "「" + step.group + "」 " + step.before + " → " + step.after;
+    return "运行模式 " + modes[step.before] + " → " + modes[step.after];
+  }
+
   function applyPending() {
-    var pending = readJSON(STORE_PENDING, null);
+    var undo = action === "undo";
+    var storeKey = undo ? STORE_UNDO : STORE_PENDING;
+    var pending = readJSON(storeKey, null);
     if (!pending) {
-      finish(T.title, T.noPending);
+      finish(T.title, undo ? "没有可撤销的修改。" : T.noPending);
       return;
     }
     if (typeof pending.created_at !== "number" || pending.created_at > Date.now() || Date.now() - Number(pending.created_at) > 24 * 60 * 60 * 1000) {
-      removeValue(STORE_PENDING);
-      finish(T.title, T.expired);
+      removeValue(storeKey);
+      finish(T.title, undo ? "撤销记录已过期。" : T.expired);
       return;
     }
 
@@ -1052,7 +1076,7 @@
     var index = 0;
 
     function fail(message) {
-      finish(T.title, "未执行：" + message + "\n\n待确认方案仍保留，你可以修正请求后重新生成。", copyText);
+      finish(T.title, "未执行：" + message + (undo ? "\n撤销记录仍保留，请检查当前配置。" : "\n待确认方案仍保留，请重新核对。"), copyText);
     }
 
     function validateNext() {
@@ -1062,9 +1086,8 @@
       }
       var item = actions[index];
       if (item.type === "set_running_model") {
-        if ([0, 1, 2].indexOf(summary.running_model) < 0) { fail("无法读取原运行模式。"); return; }
-        if (item.model !== 0 && item.model !== 1 && item.model !== 2) {
-          fail("运行模式参数无效。");
+        if ([0, 1, 2].indexOf(summary.running_model) < 0 || summary.running_model !== pending.expected_mode) {
+          fail("运行模式已变化或无法核对原模式。");
           return;
         }
         index++;
@@ -1079,8 +1102,11 @@
         fail("当前配置中不存在策略组「" + item.group + "」。");
         return;
       }
+      var received = false;
       try {
         $config.getSubPolicies(item.group, function (raw) {
+          if (received) return;
+          received = true;
           var previous = pending.expected_policies && pending.expected_policies[item.group];
           var parsed = parsePolicies(raw, previous);
           if (!previous || !parsed || !uniquePolicy(parsed.items, previous) ||
@@ -1097,81 +1123,98 @@
           validateNext();
         });
       } catch (e2) {
-        fail("读取策略组「" + item.group + "」失败。");
+        if (!received) fail("读取策略组「" + item.group + "」失败。");
+        received = true;
       }
     }
 
     function executeActions() {
+      var steps = [];
       for (var k = 0; k < actions.length; k++) {
-        var check = actions[k];
-        if (check.type !== "set_policy") continue;
-        var live;
-        try { live = $config.getSelectedPolicy(check.group); }
-        catch (e) { fail("当前策略读取失败。"); return; }
-        if (live !== pending.expected_policies[check.group]) {
-          fail("当前策略与生成方案时不同，请重新生成方案。");
+        var item = actions[k];
+        var isPolicy = item.type === "set_policy";
+        var step = {
+          group: isPolicy ? item.group : null,
+          before: isPolicy ? pending.expected_policies[item.group] : pending.expected_mode,
+          after: isPolicy ? item.policy : item.model
+        };
+        if (readStep(step) !== step.before) {
+          fail("节点或运行模式已变化，无法核对原状态。");
           return;
         }
+        if (step.before !== step.after) steps.push(step);
       }
-      var current = readJSON(STORE_PENDING, null);
-      if (!current || !pending.id || current.id !== pending.id || !removeValue(STORE_PENDING)) {
-        finish(T.title, "待确认方案已变更或存储失败，未执行。");
+      var current = readJSON(storeKey, null);
+      if (!current || !pending.id || current.id !== pending.id || current.created_at !== pending.created_at || !removeValue(storeKey)) {
+        finish(T.title, "记录已变更或存储失败，未执行。");
         return;
       }
-      var rollback = [];
-      var failed = "";
-      for (var i = 0; i < actions.length; i++) {
-        var item = actions[i];
-        var ok = false;
-        try {
-          if (item.type === "set_policy") {
-            var previousPolicy = str($config.getSelectedPolicy(item.group));
-            if (previousPolicy !== pending.expected_policies[item.group]) throw new Error("Selection changed");
-            if (previousPolicy === item.policy) {
-              ok = true;
-            } else {
-              ok = $config.setSelectPolicy(item.group, item.policy) === true;
-              if (ok) rollback.push({ type: "set_policy", group: item.group, previous: previousPolicy });
-            }
-          } else if (item.type === "set_running_model") {
-            var previousMode = summary.running_model;
-            if (previousMode === item.model) {
-              ok = true;
-            } else {
-              ok = $config.setRunningModel(item.model) === true;
-              if (ok) {
-                rollback.push({ type: "set_running_model", previous: previousMode });
-                summary.running_model = item.model;
-              }
-            }
-          }
-        } catch (e) { ok = false; }
-        if (!ok) {
-          failed = describeAction(item);
+      if (!steps.length) {
+        finish(T.title, "当前状态已符合方案，无需修改。", copyText);
+        return;
+      }
+
+      var attempted = [];
+      var failure = "";
+      for (var i = 0; i < steps.length; i++) {
+        var next = steps[i];
+        if (readStep(next) !== next.before) {
+          failure = "执行前状态已变化";
+          break;
+        }
+        attempted.push(next);
+        var accepted = writeStep(next, next.after);
+        var actual = readStep(next);
+        if (!accepted || actual !== next.after) {
+          failure = (accepted ? "写入后核验失败" : "写入失败") + "，" + describeStep(next);
           break;
         }
       }
-
-      if (failed) {
-        var rollbackOk = true;
-        for (var r = rollback.length - 1; r >= 0; r--) {
-          try {
-            if (rollback[r].type === "set_policy" && rollback[r].previous) {
-              if ($config.setSelectPolicy(rollback[r].group, rollback[r].previous) !== true) rollbackOk = false;
-            } else if (rollback[r].type === "set_running_model" && isFinite(rollback[r].previous)) {
-              if ($config.setRunningModel(rollback[r].previous) !== true) rollbackOk = false;
-            }
-          } catch (rollbackError) { rollbackOk = false; }
+      if (!failure && !steps.every(function (s) { return readStep(s) === s.after; })) {
+        failure = "最终状态核验失败";
+      }
+      if (failure) {
+        var restored = true;
+        for (var r = attempted.length - 1; r >= 0; r--) {
+          var previous = attempted[r];
+          var live = readStep(previous);
+          if (live === previous.before) continue;
+          // Never overwrite a third state or a value we could not read.
+          if (live === previous.after) writeStep(previous, previous.before);
+          if (readStep(previous) !== previous.before) restored = false;
         }
-        finish(T.title, (rollbackOk ? T.rollback : T.partial) + "\n失败操作：" + failed + "\n请检查实际状态并重新生成方案。");
+        var message = (undo ? "撤销失败" : "执行失败") + "，" + failure + "。\n";
+        message += restored ? "回滚核验通过，已核对本次尝试修改的原状态。" : "回滚核验未通过，请手动检查节点和运行模式。";
+        if (!undo && !restored) removeValue(STORE_UNDO);
+        if (undo && restored) {
+          try { writeJSON(storeKey, pending); }
+          catch (e) { message += "\n未能保留撤销记录。"; }
+        }
+        finish(T.title, message, copyText);
         return;
       }
 
-      var result = T.applied + "\n\n已执行：\n";
-      for (var j = 0; j < actions.length; j++) result += (j + 1) + ". " + describeAction(actions[j]) + "\n";
-      if (pending.config_edits && pending.config_edits.length) {
-        result += "\n另外，配置文本片段仍需手动粘贴到对应配置段。点击本次通知可复制。";
+      var result = (undo ? "已撤销" : "已应用") + "，核验通过。\n" + steps.map(describeStep).join("\n");
+      if (!undo) {
+        var inverse = {id: pending.id, created_at: Date.now(), actions: [], expected_policies: Object.create(null)};
+        steps.slice().reverse().forEach(function (s) {
+          if (s.group) {
+            inverse.actions.push({type: "set_policy", group: s.group, policy: s.before});
+            inverse.expected_policies[s.group] = s.after;
+          } else {
+            inverse.actions.push({type: "set_running_model", model: s.before});
+            inverse.expected_mode = s.after;
+          }
+        });
+        try {
+          writeJSON(STORE_UNDO, inverse);
+          result += "\n\n24 小时内选择 undo 并运行「AI 工具」可撤销本次修改。";
+        } catch (e) {
+          removeValue(STORE_UNDO);
+          result += "\n\n撤销记录保存失败，请保留以上原状态以便手动恢复。";
+        }
       }
+      if (copyText) result += "\n配置片段仍需手动粘贴。";
       finish(T.title, result, copyText);
     }
 
@@ -1202,7 +1245,7 @@
     runDiagnose();
   } else if (action === "test") {
     runTest();
-  } else if (action === "apply") {
+  } else if (action === "apply" || action === "undo") {
     applyPending();
   } else if (action === "discard") {
     finish(T.title, removeValue(STORE_PENDING) ? T.discarded : "丢弃方案失败。");
