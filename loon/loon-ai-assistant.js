@@ -3,7 +3,7 @@
 
   var STORE_HISTORY = "loon_ai_assistant_history_v1";
   var STORE_PENDING = "loon_ai_assistant_pending_v1";
-  var VERSION = "0.1.1";
+  var VERSION = "0.1.2";
   var MAX_HISTORY_MESSAGES = 16;
   var MAX_MESSAGE_LENGTH = 6000;
   var MAX_EDIT_LENGTH = 12000;
@@ -452,6 +452,8 @@
   }
 
   function runTest() {
+    // Test deliberately ignores args.message. The LPX test/ops entry also omits
+    // the message field from its argument object to isolate plugin parameter parsing.
     var payload = {
       model: trim(args.model),
       messages: [{ role: "user", content: "Reply with exactly the word pong." }],
