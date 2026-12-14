@@ -3,7 +3,7 @@
 
   var STORE_HISTORY = "loon_ai_assistant_history_v1";
   var STORE_PENDING = "loon_ai_assistant_pending_v1";
-  var VERSION = "0.3.2";
+  var VERSION = "0.3.3";
   var MAX_HISTORY_MESSAGES = 16;
   var MAX_MESSAGE_LENGTH = 6000;
   var MAX_EDIT_LENGTH = 12000;
@@ -182,25 +182,16 @@
     return "检查 API 地址、DNS、TLS 证书、代理策略及服务商可用性。";
   }
 
-  function getConfigSummary() {
-    var config = {};
+  function readConfig() {
     try {
-      config = JSON.parse($config.getConfig() || "{}") || {};
-    } catch (e) {
-      config = {};
-    }
+      var config = JSON.parse($config.getConfig());
+      if (config && typeof config === "object" && !Array.isArray(config)) return config;
+    } catch (e) {}
+    return null;
+  }
 
+  function getConfigSummary(config) {
     var groups = Array.isArray(config.all_policy_groups) ? config.all_policy_groups : [];
-    var selected = {};
-    var maxGroups = Math.min(groups.length, 80);
-    for (var i = 0; i < maxGroups; i++) {
-      var groupName = str(groups[i]);
-      if (groupName) {
-        try { selected[groupName] = str($config.getSelectedPolicy(groupName)); }
-        catch (e2) { selected[groupName] = ""; }
-      }
-    }
-
     var builtins = Array.isArray(config.all_buildin_nodes) ? config.all_buildin_nodes.filter(function (x) { return typeof x === "string"; }).slice(0, 30) : [];
     var mode = typeof config.running_model === "number" ? config.running_model : NaN;
     var modeName = mode === 0 ? "全局直连" : (mode === 1 ? "分流模式" : (mode === 2 ? "全局代理" : "未知"));
@@ -211,9 +202,78 @@
       global_proxy: str(config.global_proxy),
       final_policy: str(config.final),
       policy_groups: groups.slice(0, 80),
-      selected_policies: selected,
       built_in_nodes: builtins
     };
+  }
+
+  function readPolicies(config, callback) {
+    var groups = Array.isArray(config.all_policy_groups) ? config.all_policy_groups.slice(0, 80) : [];
+    var map = config.policy_select;
+    if (!map || typeof map !== "object" || Array.isArray(map)) map = {};
+    var rows = groups.map(function (group) {
+      var selected;
+      if (typeof group === "string" && group) {
+        try { selected = $config.getSelectedPolicy(group); } catch (e) {}
+      }
+      return {group: group, selected: selected, error: "timeout",
+        mapped: Object.prototype.hasOwnProperty.call(map, group) ? map[group] : undefined};
+    });
+    var remaining = rows.length;
+    var finished = false;
+    function done() {
+      if (finished) return;
+      finished = true;
+      callback(rows, map);
+    }
+    if (!remaining) { done(); return; }
+    setTimeout(done, 5000);
+    rows.forEach(function (row) {
+      function complete(raw) {
+        if (finished || row.error !== "timeout") return;
+        var items;
+        try { items = JSON.parse(raw); } catch (e) {}
+        row.error = Array.isArray(items) ? "" : "unavailable";
+        if (!row.error) row.items = items;
+        if (--remaining === 0) done();
+      }
+      if (typeof row.group !== "string" || !row.group) { complete(null); return; }
+      try { $config.getSubPolicies(row.group, complete); }
+      catch (e) { complete(null); }
+    });
+  }
+
+  function safeName(value) {
+    return typeof value === "string" && trim(value) && value.length <= 128 &&
+      !/[\x00-\x1f\x7f]|:\/\/|@|(?:passwd|password|token|secret|api[_-]?key)\s*[:=]/i.test(value) &&
+      redact(value) === value;
+  }
+
+  function chatSummary(config, rows) {
+    function allowed(name) {
+      return safeName(name) && (!config.ssid || name.indexOf(config.ssid) < 0);
+    }
+    var summary = getConfigSummary(config);
+    summary.policy_groups = summary.policy_groups.filter(allowed);
+    summary.built_in_nodes = summary.built_in_nodes.filter(allowed);
+    if (!allowed(summary.global_proxy)) summary.global_proxy = "";
+    if (!allowed(summary.final_policy)) summary.final_policy = "";
+    summary.selected_policies = Object.create(null);
+    summary.policy_select = Object.create(null);
+    summary.sub_policies = Object.create(null);
+    summary.policy_issues = Object.create(null);
+    rows.forEach(function (row) {
+      var group = row.group;
+      if (!allowed(group)) return;
+      if (allowed(row.selected)) summary.selected_policies[group] = row.selected;
+      if (allowed(row.mapped)) summary.policy_select[group] = row.mapped;
+      if (row.error) { summary.policy_issues[group] = row.error; return; }
+      var names = row.items.filter(allowed);
+      summary.sub_policies[group] = names;
+      if (names.length !== row.items.length) summary.policy_issues[group] = "filtered";
+      if (names.indexOf(row.selected) < 0) summary.policy_issues[group] = "selection_unverified";
+      if (row.mapped && row.mapped !== row.selected) summary.policy_issues[group] = "selection_conflict";
+    });
+    return summary;
   }
 
   function requestAPI(method, payload, callback, timeout) {
@@ -316,9 +376,9 @@
       var item = sourceActions[i] || {};
       var type = trim(item.type);
       if (type === "set_policy") {
-        var group = trim(item.group);
-        var policy = trim(item.policy);
-        if (typeof item.group !== "string" || typeof item.policy !== "string" || !group || !policy || group.length > 128 || policy.length > 128) {
+        var group = item.group;
+        var policy = item.policy;
+        if (typeof group !== "string" || typeof policy !== "string" || !trim(group) || !trim(policy) || group.length > 128 || policy.length > 128) {
           throw new Error("Invalid set_policy action in model response.");
         }
         actions.push({ type: type, group: group, policy: policy });
@@ -413,7 +473,7 @@
       '1) {"type":"set_policy","group":"existing policy group name","policy":"existing child policy name"}',
       '2) {"type":"set_running_model","model":0}',
       "For running model: 0=global direct, 1=rule mode, 2=global proxy.",
-      "Only propose set_policy when both group and target policy are grounded in the supplied summary or user-provided details. The script will validate them against Loon before applying.",
+      "Only propose set_policy for an exact group and target in sub_policies. selected_policies is the live selection. policy_select is a separate mapping, not a list of groups. If selection is missing, outside the list or conflicting, explain the uncertainty and do not propose a switch. Never guess missing or filtered choices.",
       "For text edits, use config_edits items shaped like {\"section\":\"Rule\",\"operation\":\"append\",\"text\":\"exact Loon config lines\"}.",
       "Allowed config sections: General, Rule, Rewrite, Proxy Group, Host, Remote Proxy, Remote Filter.",
       "Only use operation=append. For delete/replace/modify requests, explain that v0.2 cannot write or apply those changes; do not guess existing lines or return replacement operations.",
@@ -445,7 +505,13 @@
     history = history.slice(-MAX_HISTORY_MESSAGES).filter(function (h) {
       return h && (h.role === "user" || h.role === "assistant") && typeof h.content === "string";
     }).map(function (h) { return {role: h.role, content: redact(h.content)}; });
-    var summary = getConfigSummary();
+    var config = readConfig() || {};
+    readPolicies(config, function (rows) {
+      sendChat(message, history, chatSummary(config, rows));
+    });
+  }
+
+  function sendChat(message, history, summary) {
     var messages = [{ role: "system", content: systemPrompt() }].concat(history);
     messages.push({
       role: "user",
@@ -487,12 +553,26 @@
         return;
       }
 
+      var expected = Object.create(null);
+      for (var n = 0; n < plan.actions.length; n++) {
+        var item = plan.actions[n];
+        if (item.type !== "set_policy") continue;
+        var options = summary.sub_policies[item.group];
+        var selected = summary.selected_policies[item.group];
+        if (!options || options.indexOf(item.policy) < 0 || options.indexOf(selected) < 0 ||
+            summary.policy_issues[item.group] === "selection_conflict" || expected[item.group]) {
+          finish(T.title, "无法核对策略组、当前选择或目标项，未保存执行方案。请运行 inspect 检查。");
+          return;
+        }
+        expected[item.group] = selected;
+      }
       var copyText = buildCopyText(plan.config_edits);
       if (plan.actions.length || plan.config_edits.length) {
         var pending = {
           id: String(Date.now()),
           created_at: Date.now(),
           actions: plan.actions,
+          expected_policies: expected,
           config_edits: plan.config_edits,
           notes: plan.notes,
           reply: plan.reply,
@@ -526,12 +606,54 @@
     }, 90000);
   }
 
+  function inspectPolicies(config, rows, map) {
+    var groups = Array.isArray(config.all_policy_groups) ? config.all_policy_groups : [];
+    var builtins = Array.isArray(config.all_buildin_nodes) ? config.all_buildin_nodes : [];
+    var aliases = Object.create(null);
+    var count = 0;
+    function label(name) {
+      if (name === undefined || name === null || name === "") return "未返回";
+      if (typeof name !== "string") return "[" + (Array.isArray(name) ? "array" : typeof name) + "]";
+      if (!aliases[name]) {
+        var mask = safeName(name) && name.length >= 3 ? name.charAt(0) + "…" + name.slice(-1) : "***";
+        aliases[name] = "#" + (++count) + " " + mask.replace(/[\ud800-\udfff]/g, "*");
+      }
+      return aliases[name];
+    }
+    function position(name, items) {
+      if (!name || typeof name !== "string" || !items) return "";
+      var index = items.indexOf(name);
+      if (index >= 0) return "（第 " + (index + 1) + " 项）";
+      for (var i = 0; i < items.length; i++) {
+        if (typeof items[i] === "string" && trim(items[i]) === trim(name)) return "（首尾空白差异，第 " + (i + 1) + " 项）";
+      }
+      return builtins.indexOf(name) >= 0 ? "（列表外，属于内置节点）" : "（列表外）";
+    }
+    var lines = [];
+    if (rows.length) lines.push("\n策略组检查（前 " + rows.length + " 组，共 " + groups.length + " 组）");
+    rows.forEach(function (row, i) {
+      var items = row.items;
+      var status = row.error === "timeout" ? "超时" : "读取失败";
+      if (items) {
+        var index = row.selected ? items.indexOf(row.selected) : -1;
+        status = items.length + " 项，" + (index >= 0 ? "已选第 " + (index + 1) + " 项" :
+          (row.selected ? "已选项不在列表中" : "未读到已选项"));
+      }
+      lines.push("组 " + (i + 1) + "：" + status + " · " + label(row.group));
+      lines.push("getSelectedPolicy → " + label(row.selected) + position(row.selected, items));
+      var comparison = row.mapped && row.selected ? (row.mapped === row.selected ? "，一致" : "，不一致") : "";
+      lines.push("policy_select → " + label(row.mapped) + position(row.mapped, items) + comparison);
+      if (items) lines.push("getSubPolicies → " + items.map(label).join("、"));
+    });
+    var extra = Object.keys(map).filter(function (key) { return groups.indexOf(key) < 0; });
+    if (extra.length) lines.push("仅映射中出现的键：" + extra.length + " 项");
+    extra.forEach(function (key) { lines.push(label(key) + " → " + label(map[key])); });
+    return lines;
+  }
+
   function runInspect() {
-    var config;
-    try {
-      config = JSON.parse($config.getConfig());
-      if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error();
-    } catch (e) {
+    var config = readConfig();
+    if (!config) {
       finish(T.title, "getConfig 读取失败，未得到有效的配置对象。");
       return;
     }
@@ -549,42 +671,9 @@
     var mode = config.running_model;
     if (mode === 0 || mode === 1 || mode === 2) lines.push("运行模式：" + ["全局直连", "分流模式", "全局代理"][mode]);
 
-    var groups = Array.isArray(config.all_policy_groups) ? config.all_policy_groups : [];
-    var sample = groups.slice(0, 80);
-    var remaining = sample.length;
-    var rows = [];
-    var finished = false;
-    function report() {
-      if (finished) return;
-      finished = true;
-      var text = lines.concat(rows).join("\n");
+    readPolicies(config, function (rows, map) {
+      var text = lines.concat(inspectPolicies(config, rows, map)).join("\n");
       finish(T.title, text, text);
-    }
-    if (!remaining) { report(); return; }
-    lines.push("\n策略组检查（前 " + remaining + " 组，共 " + groups.length + " 组）");
-    setTimeout(report, 5000);
-    sample.forEach(function (group, i) {
-      var prefix = "组 " + (i + 1) + "：";
-      rows[i] = prefix + "超时";
-      var received = false;
-      function complete(raw) {
-        if (received || finished) return;
-        received = true;
-        var items;
-        try { items = JSON.parse(raw); } catch (e) {}
-        rows[i] = prefix + "读取失败";
-        if (Array.isArray(items)) {
-          var selected;
-          try { selected = $config.getSelectedPolicy(group); } catch (e) {}
-          var index = selected ? items.indexOf(selected) : -1;
-          rows[i] = prefix + items.length + " 项，" + (index >= 0 ? "已选第 " + (index + 1) + " 项" :
-            (selected ? "已选项不在列表中" : "未读到已选项"));
-        }
-        if (--remaining === 0) report();
-      }
-      if (typeof group !== "string" || !group) { complete(null); return; }
-      try { $config.getSubPolicies(group, complete); }
-      catch (e) { complete(null); }
     });
   }
 
@@ -628,7 +717,8 @@
       return;
     }
 
-    var summary = getConfigSummary();
+    var config = readConfig() || {};
+    var summary = getConfigSummary(config);
     var groups = Array.isArray(summary.policy_groups) ? summary.policy_groups : [];
     var index = 0;
 
@@ -664,7 +754,14 @@
         $config.getSubPolicies(item.group, function (raw) {
           var options = [];
           try { options = raw ? JSON.parse(raw) : []; } catch (e) { options = []; }
-          if (!Array.isArray(options) || options.indexOf(item.policy) < 0) {
+          var previous = pending.expected_policies && pending.expected_policies[item.group];
+          if (!previous || !Array.isArray(options) || options.indexOf(previous) < 0 ||
+              (config.policy_select && Object.prototype.hasOwnProperty.call(config.policy_select, item.group) &&
+               config.policy_select[item.group] !== previous)) {
+            fail("无法核对原选择，请重新生成方案。");
+            return;
+          }
+          if (options.indexOf(item.policy) < 0) {
             fail("策略组「" + item.group + "」中不存在选项「" + item.policy + "」。");
             return;
           }
@@ -677,6 +774,17 @@
     }
 
     function executeActions() {
+      for (var k = 0; k < actions.length; k++) {
+        var check = actions[k];
+        if (check.type !== "set_policy") continue;
+        var live;
+        try { live = $config.getSelectedPolicy(check.group); }
+        catch (e) { fail("当前策略读取失败。"); return; }
+        if (live !== pending.expected_policies[check.group]) {
+          fail("当前策略与生成方案时不同，请重新生成方案。");
+          return;
+        }
+      }
       var current = readJSON(STORE_PENDING, null);
       if (!current || !pending.id || current.id !== pending.id || !removeValue(STORE_PENDING)) {
         finish(T.title, "待确认方案已变更或存储失败，未执行。");
@@ -690,7 +798,7 @@
         try {
           if (item.type === "set_policy") {
             var previousPolicy = str($config.getSelectedPolicy(item.group));
-            if (!previousPolicy) throw new Error("Missing previous policy");
+            if (previousPolicy !== pending.expected_policies[item.group]) throw new Error("Selection changed");
             if (previousPolicy === item.policy) {
               ok = true;
             } else {

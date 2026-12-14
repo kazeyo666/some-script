@@ -271,3 +271,96 @@ test('inspect keeps the report visible if notification posting fails',()=>{
     assert.match(results[0].content,/rules: array\(0\)/)
   }
 })
+
+function policyFixture() {
+  const r=runtime()
+  const names=Array.from({length:12},(_,i)=>'Node-'+(i+1))
+  r.config.getConfig=()=>JSON.stringify({all_buildin_nodes:names,all_policy_groups:['Route'],
+    policy_select:{Route:'Node-2',Other:'outside-only-marker',Old:'retired'},ssid:'wifi-secret',
+    final:'Route',global_proxy:'Route',running_model:1,mitm_h2_enable:true})
+  r.config.getSelectedPolicy=()=> 'Node-12'
+  r.config.getSubPolicies=(_,cb)=>cb(JSON.stringify(names.slice(0,11)))
+  return r
+}
+function summaryOf(req) {
+  const text=JSON.parse(req.body).messages.at(-1).content
+  return JSON.parse(text.split('\n')[1])
+}
+test('one group, eleven options, selected outside list, three mappings',()=>{
+  const r=policyFixture()
+  const report=r.invoke('inspect').content
+  assert.match(report,/11 项，已选项不在列表中/)
+  assert.match(report,/getSelectedPolicy.*内置节点/)
+  assert.match(report,/policy_select.*第 2 项.*不一致/)
+  assert.match(report,/仅映射.*2 项/)
+  assert.match(report,/R…e/)
+  assert.doesNotMatch(JSON.stringify(r.notifications),/Node-|wifi-secret|Route|retired|outside-only-marker/)
+  assert.equal(r.requests.length,0)
+  chat(r,'{"reply":"ok"}')
+  const s=summaryOf(r.requests[0])
+  assert.equal(s.sub_policies.Route.length,11)
+  assert.equal(s.sub_policies.Route[10],'Node-11')
+  assert.equal(s.policy_select.Route,'Node-2')
+  assert.equal(s.selected_policies.Route,'Node-12')
+  assert.doesNotMatch(r.requests[0].body,/wifi-secret|retired|outside-only-marker/)
+})
+test('near matches are diagnostic only and mixed option types are not serialized',()=>{
+  const r=runtime()
+  r.config.getSelectedPolicy=()=> ' A '
+  r.config.getSubPolicies=(_,cb)=>cb(JSON.stringify(['A',{name:'hidden-object'},'https://host/hidden-link','B','token=hidden-key']))
+  const out=r.invoke('inspect')
+  assert.match(out.content,/空白.*第 1 项/)
+  assert.match(out.content,/object/)
+  chat(r)
+  assert.deepEqual(summaryOf(r.requests[0]).sub_policies.G,['A','B'])
+  assert.doesNotMatch(JSON.stringify([r.requests[0].body,out,r.notifications]),/hidden-object|hidden-link|hidden-key/)
+  r.invoke('apply')
+  assert.deepEqual(r.changes,[])
+})
+test('chat waits for group callbacks and sends only one request after timeout',()=>{
+  const calls=[],requests=[],results=[]
+  let timer
+  require('node:vm').runInNewContext(js,{$argument:{...defaults,chat_action:'chat',message:'hello'},
+    $config:{getConfig:()=>'{"all_policy_groups":["G","H"]}',getSubPolicies:(_,cb)=>calls.push(cb)},
+    setTimeout:cb=>{timer=cb},$httpClient:{post:(o,cb)=>{requests.push(o);cb('offline')}},
+    $done:r=>results.push(r)})
+  assert.equal(requests.length,0)
+  calls[0]('["A"]'); calls[0]('["duplicate"]'); timer(); calls[1]('["late"]')
+  assert.equal(requests.length,1); assert.equal(results.length,1)
+  const s=summaryOf(requests[0])
+  assert.deepEqual(s.sub_policies.G,['A'])
+  assert.equal(s.sub_policies.H,undefined)
+  assert.equal(s.policy_issues.H,'timeout')
+})
+test('reject conflicting mapping, unknown target and changed selection after confirmation preview',()=>{
+  const r=runtime()
+  r.config.getConfig=()=>JSON.stringify({all_policy_groups:['G'],policy_select:{G:'B'},running_model:1})
+  chat(r); assert(!r.store.loon_ai_assistant_pending_v1)
+  r.config.getConfig=()=>JSON.stringify({all_policy_groups:['G'],running_model:1})
+  chat(r,plan.replace('"B"','"Invalid"'));assert(!r.store.loon_ai_assistant_pending_v1)
+  chat(r);assert(r.store.loon_ai_assistant_pending_v1)
+  r.config.getSubPolicies=(_,cb)=>cb('["A","B","C"]')
+  r.config.getSelectedPolicy=()=> 'C'
+  r.invoke('apply'); assert.deepEqual(r.changes,[])
+})
+test('only an exact validated target can be applied, even if mapping changes',()=>{
+  const r=runtime()
+  chat(r);assert(r.store.loon_ai_assistant_pending_v1)
+  r.config.getConfig=()=>JSON.stringify({all_policy_groups:['G'],policy_select:{G:'B'},running_model:1})
+  r.invoke('apply');assert.deepEqual(r.changes,[])
+})
+test('selection stays exact when model supplies a padded name',()=>{
+  const r=runtime()
+  chat(r,plan.replace('"B"','" B "'))
+  r.invoke('apply')
+  assert.deepEqual(r.changes,[])
+})
+test('chat excludes private links, SSID aliases, raw proxy definitions and credential labels',()=>{
+  const r=runtime()
+  r.config.getConfig=()=>JSON.stringify({all_policy_groups:['G'],running_model:1,ssid:'home-wifi',policy_select:{G:'A'}})
+  r.config.getSubPolicies=(_,cb)=>cb(JSON.stringify(['A','B','home-wifi','https://example.org/sub','Node = socks5, host, 99, user, secret','password=secret','secret-123']))
+  chat(r)
+  assert.deepEqual(summaryOf(r.requests[0]).sub_policies.G,['A','B'])
+  assert.equal(r.changes.length,0)
+  r.invoke('apply');assert.deepEqual(r.changes,['B',2])
+})
