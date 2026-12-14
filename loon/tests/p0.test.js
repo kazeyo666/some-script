@@ -216,8 +216,14 @@ test('inspect reports structure and group counts locally, with no credentials or
   const out=r.invoke('inspect',{api_headers:'bad',api_key:'',model:'',api_base:''})
   for(const part of ['分流模式','rules: array(1)','dns: object(1)','enabled: boolean','unknown: null','组 1：2 项，已选第 2 项'])
     assert(out.content.includes(part),part)
-  assert.doesNotMatch(JSON.stringify([out,r.logs]),/private|secret-123/)
-  assert.deepEqual([r.requests,r.changes,r.notifications],[[],[],[]])
+  assert.doesNotMatch(JSON.stringify([out,r.logs,r.notifications]),/private|secret-123/)
+  assert.deepEqual([r.requests,r.changes],[[],[]])
+  assert.equal(r.notifications.length,1)
+  const [,,hint,attachment]=r.notifications[0]
+  assert.match(hint,/复制.*报告/)
+  assert.match(out.content,/点击.*通知/)
+  assert.equal(attachment.clipboard,out.content.slice(out.content.indexOf('getConfig')))
+  assert.doesNotMatch(hint,/getConfig|rules|已选/)
   assert.deepEqual(r.store,{loon_ai_assistant_pending_v1:'unchanged'})
 })
 test('inspect distinguishes API failure, empty object, and per-group failure',()=>{
@@ -251,4 +257,14 @@ test('inspect handles missing and late callbacks without double completion',()=>
   callbacks[1]('["late"]')
   assert.equal(results.length,1)
   assert.match(results[0].content,/组 1：1 项.*超时/s)
+})
+test('inspect keeps the report visible if notification posting fails',()=>{
+  for (const notify of [undefined,{post(){throw Error('denied')}}]){
+    const results=[]
+    require('node:vm').runInNewContext(js,{$argument:{ops_action:'inspect'},
+      $config:{getConfig:()=>'{"rules":[]}'},$notification:notify,$done:r=>results.push(r)})
+    assert.equal(results.length,1)
+    assert.match(results[0].content,/通知不可用/)
+    assert.match(results[0].content,/rules: array\(0\)/)
+  }
 })

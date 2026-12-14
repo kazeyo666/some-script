@@ -3,7 +3,7 @@
 
   var STORE_HISTORY = "loon_ai_assistant_history_v1";
   var STORE_PENDING = "loon_ai_assistant_pending_v1";
-  var VERSION = "0.3.0";
+  var VERSION = "0.3.1";
   var MAX_HISTORY_MESSAGES = 16;
   var MAX_MESSAGE_LENGTH = 6000;
   var MAX_EDIT_LENGTH = 12000;
@@ -67,18 +67,25 @@
 
   function finish(title, content, copyText) {
     content = redact(content);
+    var inspect = action === "inspect" && !!copyText;
+    var posted = false;
     if (copyText) copyText = redact(copyText);
     try {
       if (copyText && typeof $notification !== "undefined" && $notification.post) {
         $notification.post(
           T.title,
           title,
-          "\u70b9\u51fb\u901a\u77e5\u590d\u5236\u751f\u6210\u7684\u914d\u7f6e\u6587\u672c",
+          inspect ? "点击复制完整检查报告" : "点击通知复制生成的配置文本",
           { clipboard: copyText }
         );
+        posted = true;
       }
     } catch (notifyError) {
       console.log("Notification failed");
+    }
+    if (inspect) {
+      var hint = posted ? "点击 Loon 通知复制完整报告。未看到通知？请检查系统通知权限。" : "通知不可用，请检查 Loon 通知权限。";
+      content = hint + "\n\n" + content;
     }
     $done({ title: title, content: content });
   }
@@ -551,7 +558,8 @@
     function report() {
       if (finished) return;
       finished = true;
-      finish(T.title, lines.concat(rows).join("\n"));
+      var text = lines.concat(rows).join("\n");
+      finish(T.title, text, text);
     }
     if (!remaining) { report(); return; }
     lines.push("\n策略组检查（前 " + remaining + " 组，共 " + groups.length + " 组）");
