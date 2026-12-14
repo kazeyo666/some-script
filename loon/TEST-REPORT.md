@@ -1,6 +1,12 @@
-# v0.4.0 验证报告
+# v0.5.0 验证报告
 
 **范围为 Node.js v22.22.1 的 VM 模拟和静态检查。没有接入真实 Loon、真实密钥或模型服务。**
+
+## 0.5.0 配置分析与规则生成
+
+基线 46 项通过。新增 13 项测试，覆盖七种配置段示例、重复条件与冲突、逐字匹配和歧义拒绝、插入 FINAL 前、换行与注释、敏感片段过滤、模型输出越界、参数隔离、无原文新增及现有历史兼容。以 [Loon 规则说明](https://nsloon.app/docs/Rule/) 和 [配置示例](https://nsloon.app/docs/Loon/config-example/) 作为格式参考。
+
+真机待验证：多行粘贴与保存、模型按约定返回逐行修改、较长差异的显示和通知复制完整性。测试不验证 Loon 的实际解析或分流结果。基础格式检查不能替代 Loon 导入验证。
 
 ## 0.4.0 聊天与复制
 
@@ -65,7 +71,7 @@ SHA-256 为 `020732b9fb70992a48dee8cf651a96828c64970c92287b3e0128b8e96e886600`�
 
 ## 最终模拟结果
 
-运行 `node tests/p0.test.js`，46 项通过，0 项失败。以下为测试程序输出摘录。
+运行 `node tests/p0.test.js`，59 项通过，0 项失败。以下为测试程序输出摘录。
 
 ```text
 ok 1 - Test body identical for empty, nonempty, delimiter and long Message
@@ -114,7 +120,20 @@ ok 43 - quick questions ignore Message and cannot stage edits or overwrite pendi
 ok 44 - chat notification failure keeps popup and never resends a request
 ok 45 - history labels old actions as historical and retains a readable long-answer preview
 ok 46 - plain reply is copyable and cannot be mistaken for an executable plan
-# tests 46
-# pass 46
+ok 47 - local config analysis needs no credentials, detects duplicates, conflicts and format errors
+ok 48 - diff is derived from exact original lines, copied result preserves order and FINAL
+ok 49 - only unique exact original lines can be replaced or deleted
+ok 50 - unsafe or conflicting generated changes fail closed without partial copy or actions
+ok 51 - generation ignores execution requests, preserves pending plan and excludes private source
+ok 52 - generation without source labels new fragment and never claims an existing baseline
+ok 53 - ordinary chat, test and shortcuts never read the separate config source
+ok 54 - manual preview supports all seven sections and groups defined by user
+ok 55 - reject unknown policy and rule types, script loaders, and untrusted raw lines
+ok 56 - non-rule replacement yields copyable segment only and preserves whitespace
+ok 57 - recent chat still displays previously generated config snippets
+ok 58 - lowercase rule section and local comments remain intact without sending comments to AI
+ok 59 - local policy check identifies unknown targets and respects pasted groups
+# tests 59
+# pass 59
 # fail 0
 ```

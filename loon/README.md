@@ -1,13 +1,42 @@
-# Loon AI Assistant v0.4.0
+# Loon AI Assistant v0.5.0
 
-在 Loon 中手动调用用户指定的 OpenAI 兼容 Chat Completions 服务。无需自建后端。当前为聊天体验验证版，通过了 Node.js 模拟测试，尚待 Loon 真机验收。
+在 Loon 中手动调用用户指定的 OpenAI 兼容 Chat Completions 服务。无需自建后端。当前为配置差异预览验证版，通过了 Node.js 模拟测试，尚待 Loon 真机验收。
 
 ## 安装与升级
 
 1. 在 Loon 插件中添加 [LPX 订阅](https://raw.githubusercontent.com/kazeyo666/some-script/main/loon/Loon-AI-Assistant.lpx)。也可以解压交付 ZIP 后导入 `Loon-AI-Assistant.lpx`。如已订阅同仓库 main 的 [旧 .plugin 地址](https://raw.githubusercontent.com/kazeyo666/some-script/main/loon/loon-ai-assistant.plugin)，更新即可。两者内容一致，只启用一个。固定旧提交的订阅需要换成 main。
-2. 确认名称为 **Loon AI Assistant v0.4.0**。三个入口都按提交号下载同一份 JS，首次加载需要能访问 jsDelivr。ZIP 内含脚本源码，`loon-ai-assistant.txt` 与 JS 相同，不能当插件安装。不要把整个 ZIP 当作 LPX。
+2. 确认名称为 **Loon AI Assistant v0.5.0**。三个入口都按提交号下载同一份 JS，首次加载需要能访问 jsDelivr。ZIP 内含脚本源码，`loon-ai-assistant.txt` 与 JS 相同，不能当插件安装。不要把整个 ZIP 当作 LPX。
 3. 确认 API 地址属于你信任的服务商，再填密钥、模型并保存。升级后重新检查参数，旧 action 不再参与调度。先用测试配置操作，避免与旧插件同时使用共享历史和待确认方案。
 4. 在仪表的所有节点中长按节点，查找「AI 对话」「最近对话」和「AI 工具」。入口位置、显示和重复 URL 加载行为需真机核对。保存参数本身不会发请求。
+
+## 配置分析与规则生成
+
+两种模式都使用「原始配置」栏。只粘贴已脱敏的片段，最多 12000 字符。无段名时按 Rule 处理。输入内容保存在插件参数中，用完可手动清空。普通聊天、工具和快捷提问不读取该栏。两个新模式都不改动对话历史、已有待确认方案或 Loon 主配置。
+
+**本机检查**　对话模式选「配置分析」，粘贴片段并保存，再长按节点运行「AI 对话」。无需模型、密钥或消息。输出各段行数、格式疑点、重复条件、不同目标冲突和未核实的策略，行号从粘贴内容第 1 行算起。未核实不代表策略不存在。
+
+**生成预览**　对话模式选「规则生成」。以已存在「全球加速」组为例，在原始配置中填写
+
+```ini
+[Rule]
+DOMAIN,example.org,DIRECT
+FINAL,DIRECT
+```
+
+在消息中填写「把 example.org 改走全球加速，再增加 example.net 及其子域名走全球加速，保留 FINAL」。保存并运行「AI 对话」。预期差异示例如下，模型实际建议可能不同。
+
+```diff
+[Rule]
+- DOMAIN,example.org,DIRECT
++ DOMAIN,example.org,全球加速
++ DOMAIN-SUFFIX,example.net,全球加速
+```
+
+脚本按原文计算差异，新增普通规则放在现有 FINAL 前。删除或替换要求同段中存在唯一、逐字匹配的原始行。缺少原文时只能新增。若输入框无法保留换行，可先测试单行 `DOMAIN,example.org,DIRECT`。点击「配置片段」仅复制修改后涉及的片段，点击「完整回复」复制说明、差异和结果。请核对后手动粘贴到对应位置，避免用片段覆盖整份配置。不要为此运行 apply，它可能执行之前保存的其他方案。
+
+**检查边界**　支持 Rule、General、Host、Rewrite、Proxy Group、Remote Filter 和 Remote Proxy 的基础检查。后者只允许示例订阅地址进入生成预览。对规则检查常用类型、字段、域名、IPv4 CIDR、重复条件和目标组。其他段主要检查结构和重复键。复杂正则、逻辑规则、重叠网段和所有平台专有语法没有完整模拟。目标组来自可读的前 80 个组或粘贴的 Proxy Group。检查通过后仍需手动核对。
+
+**发送范围**　规则生成向选定模型发送修改要求、组名和过滤后的片段，不发送对话历史。注释不发给模型。检测到敏感行的段或重复段不参与生成，收到针对这些段的建议会拒绝整批修改。模型输出仅允许手工配置片段，忽略其执行指令。自动过滤无法覆盖所有格式，请勿粘贴真实订阅地址、密码、节点凭据或完整私有配置。
 
 ## 聊天和复制
 

@@ -1,12 +1,13 @@
-#!name = Loon AI Assistant v0.4.0
-#!desc = 保存后长按节点。「AI 对话」发送消息、历史和策略摘要（含节点名）至所选服务，点击通知复制回复。「最近对话」仅本机查看。「AI 工具」用于检查和确认，核对方案后再用 apply。
+#!name = Loon AI Assistant v0.5.0
+#!desc = 长按节点选「AI 对话」。配置分析仅在本机检查，规则生成向模型发送过滤后的配置片段、组名和要求，仅预览差异。普通聊天发送历史及策略摘要。「最近对话」仅本机查看。「AI 工具」核对方案后再用 apply。
 #!author = kazeyo666
 #!homepage = https://github.com/kazeyo666/some-script/tree/main/loon
 #!icon = https://github.githubassets.com/images/icons/emoji/unicode/1f916.png
 
 [Argument]
 message = input,"",type=string,tag=消息,desc=填写新问题或追问。保存后长按节点运行「AI 对话」
-chat_action = select,"chat","off","节点清单","策略检查",type=string,tag=对话模式,desc=chat 发送消息，off 关闭对话。两项快捷提问只读，忽略消息框
+chat_action = select,"chat","off","节点清单","策略检查","配置分析","规则生成",type=string,tag=对话模式,desc=配置分析仅在本机运行，规则生成会发送过滤后的片段和消息给模型
+config_source = input,"",type=string,tag=原始配置,desc=仅用于配置分析和规则生成。请粘贴已脱敏的配置段或单条 Rule
 ops_action = select,"diagnose","inspect","test","apply","discard","clear_history",type=string,tag=工具操作,desc=诊断、本机配置检查、连接测试、确认执行、丢弃方案、清空历史
 
 api_base = input,"https://api.openai.com/v1",type=string,tag=API Base URL,desc=兼容 Chat Completions 的服务地址
@@ -19,6 +20,6 @@ api_auth = input,"Bearer",type=string,tag=认证方式,desc=Bearer 或 none 或�
 api_alpn = select,"h1","h2",type=string,tag=HTTP 协议,desc=h1 为 HTTP/1.1，h2 为 HTTP/2
 
 [Script]
-generic script-path=https://cdn.jsdelivr.net/gh/kazeyo666/some-script@f76e3f18f5dda4a2b9d36bbe9a1ea3acd093962c/loon/loon-ai-assistant.js, argument={api_base,api_key,model,api_node,api_timeout,api_headers,api_auth,api_alpn,chat_action,message}, timeout=300, tag=AI 对话
-generic script-path=https://cdn.jsdelivr.net/gh/kazeyo666/some-script@f76e3f18f5dda4a2b9d36bbe9a1ea3acd093962c/loon/loon-ai-assistant.js, argument="history", timeout=10, tag=最近对话
-generic script-path=https://cdn.jsdelivr.net/gh/kazeyo666/some-script@f76e3f18f5dda4a2b9d36bbe9a1ea3acd093962c/loon/loon-ai-assistant.js, argument={api_base,api_key,model,api_node,api_timeout,api_headers,api_auth,api_alpn,ops_action}, timeout=300, tag=AI 工具
+generic script-path=https://cdn.jsdelivr.net/gh/kazeyo666/some-script@493b8061677f8c727938ca79c66a45d66b5553d0/loon/loon-ai-assistant.js, argument={api_base,api_key,model,api_node,api_timeout,api_headers,api_auth,api_alpn,chat_action,message,config_source}, timeout=300, tag=AI 对话
+generic script-path=https://cdn.jsdelivr.net/gh/kazeyo666/some-script@493b8061677f8c727938ca79c66a45d66b5553d0/loon/loon-ai-assistant.js, argument="history", timeout=10, tag=最近对话
+generic script-path=https://cdn.jsdelivr.net/gh/kazeyo666/some-script@493b8061677f8c727938ca79c66a45d66b5553d0/loon/loon-ai-assistant.js, argument={api_base,api_key,model,api_node,api_timeout,api_headers,api_auth,api_alpn,ops_action}, timeout=300, tag=AI 工具
