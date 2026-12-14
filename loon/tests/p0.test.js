@@ -364,3 +364,43 @@ test('chat excludes private links, SSID aliases, raw proxy definitions and crede
   assert.equal(r.changes.length,0)
   r.invoke('apply');assert.deepEqual(r.changes,['B',2])
 })
+
+test('11 object policies use the field matching both selection sources, with no object payloads',()=>{
+  for(const key of ['name','policyName','node_name','tag']){
+    const r=policyFixture()
+    r.config.getSelectedPolicy=()=> 'Node-2'
+    const options=Array.from({length:11},(_,i)=>({[key]:'Node-'+(i+1),server:'private-host',password:'private-password',type:'proxy'}))
+    r.config.getSubPolicies=(_,cb)=>cb(JSON.stringify(options))
+    const report=r.invoke('inspect')
+    assert.match(report.content,/11 项，已选第 2 项/)
+    assert(report.content.includes('名称字段：'+key))
+    assert.doesNotMatch(report.content,/列表外|Node-/)
+    chat(r,JSON.stringify({actions:[{type:'set_policy',group:'Route',policy:'Node-11'}]}))
+    assert.equal(summaryOf(r.requests[0]).sub_policies.Route.length,11)
+    assert.doesNotMatch(JSON.stringify([r.requests[0].body,r.notifications,r.logs,r.store]),/private-host|private-password/)
+    assert.deepEqual(r.changes,[])
+    r.invoke('apply'); assert.deepEqual(r.changes,['Node-11'])
+  }
+})
+test('unknown or ambiguous policy fields are reported without guessing or exposing values',()=>{
+  for(const opts of [[{server:'A',unusual:'private-value'},{server:'B'}],
+    [{name:'A',tag:'A'},{name:'B',tag:'C'}],[{name:'other'},{name:'B'}]]){
+    const r=runtime()
+    r.config.getSubPolicies=(_,cb)=>cb(JSON.stringify(opts))
+    const report=r.invoke('inspect')
+    assert.match(report.content,/名称字段未确认/)
+    assert.doesNotMatch(report.content,/已选项不在列表中|列表外|private-value/)
+    assert(report.content.includes(Object.keys(opts[0])[0]+':string'))
+    chat(r);assert.deepEqual(summaryOf(r.requests[0]).sub_policies.G,[])
+    assert(!r.store.loon_ai_assistant_pending_v1)
+  }
+})
+test('object target disappearing or duplicated before apply blocks mutation',()=>{
+  for(const after of [[{name:'A'}],[{name:'A'},{name:'B'},{name:'B'}]]){
+    const r=runtime()
+    r.config.getSubPolicies=(_,cb)=>cb('[{"name":"A"},{"name":"B"}]')
+    chat(r);assert(r.store.loon_ai_assistant_pending_v1)
+    r.config.getSubPolicies=(_,cb)=>cb(JSON.stringify(after))
+    r.invoke('apply'); assert.deepEqual(r.changes,[])
+  }
+})

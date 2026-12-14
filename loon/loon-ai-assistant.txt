@@ -3,7 +3,7 @@
 
   var STORE_HISTORY = "loon_ai_assistant_history_v1";
   var STORE_PENDING = "loon_ai_assistant_pending_v1";
-  var VERSION = "0.3.3";
+  var VERSION = "0.3.4";
   var MAX_HISTORY_MESSAGES = 16;
   var MAX_MESSAGE_LENGTH = 6000;
   var MAX_EDIT_LENGTH = 12000;
@@ -206,6 +206,40 @@
     };
   }
 
+  function parsePolicies(raw, selected) {
+    var list;
+    try { list = JSON.parse(raw); } catch (e) { return null; }
+    if (!Array.isArray(list)) return null;
+
+    // Object layouts vary. Only trust a name field verified against the live selection.
+    var fields = Object.create(null);
+    var matches = Object.create(null);
+    list.forEach(function (item) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) return;
+      Object.keys(item).forEach(function (key) {
+        if (!/^[a-zA-Z_][a-zA-Z0-9_]{0,63}$/.test(key)) return;
+        var value = item[key];
+        fields[key] = Array.isArray(value) ? "array" : (value === null ? "null" : typeof value);
+        if (typeof selected === "string" && selected && value === selected &&
+            /^(?:(?:policy|node|proxy|sub_?policy)_?name|name|tag|label|policy)$/i.test(key)) {
+          matches[key] = true;
+        }
+      });
+    });
+    var keys = Object.keys(matches);
+    var field = keys.length === 1 ? keys[0] : "";
+    var items = list.map(function (item) {
+      if (typeof item === "string") return item;
+      if (field && item && typeof item[field] === "string") return item[field];
+      return null;
+    });
+    return {items: items, field: field, fields: fields};
+  }
+
+  function uniquePolicy(items, name) {
+    return typeof name === "string" && items.indexOf(name) >= 0 && items.indexOf(name) === items.lastIndexOf(name);
+  }
+
   function readPolicies(config, callback) {
     var groups = Array.isArray(config.all_policy_groups) ? config.all_policy_groups.slice(0, 80) : [];
     var map = config.policy_select;
@@ -230,10 +264,13 @@
     rows.forEach(function (row) {
       function complete(raw) {
         if (finished || row.error !== "timeout") return;
-        var items;
-        try { items = JSON.parse(raw); } catch (e) {}
-        row.error = Array.isArray(items) ? "" : "unavailable";
-        if (!row.error) row.items = items;
+        var parsed = parsePolicies(raw, row.selected);
+        row.error = parsed ? "" : "unavailable";
+        if (parsed) {
+          row.items = parsed.items;
+          row.field = parsed.field;
+          row.fields = parsed.fields;
+        }
         if (--remaining === 0) done();
       }
       if (typeof row.group !== "string" || !row.group) { complete(null); return; }
@@ -270,7 +307,7 @@
       var names = row.items.filter(allowed);
       summary.sub_policies[group] = names;
       if (names.length !== row.items.length) summary.policy_issues[group] = "filtered";
-      if (names.indexOf(row.selected) < 0) summary.policy_issues[group] = "selection_unverified";
+      if (!uniquePolicy(names, row.selected)) summary.policy_issues[group] = "selection_unverified";
       if (row.mapped && row.mapped !== row.selected) summary.policy_issues[group] = "selection_conflict";
     });
     return summary;
@@ -559,7 +596,7 @@
         if (item.type !== "set_policy") continue;
         var options = summary.sub_policies[item.group];
         var selected = summary.selected_policies[item.group];
-        if (!options || options.indexOf(item.policy) < 0 || options.indexOf(selected) < 0 ||
+        if (!options || !uniquePolicy(options, item.policy) || !uniquePolicy(options, selected) ||
             summary.policy_issues[item.group] === "selection_conflict" || expected[item.group]) {
           finish(T.title, "无法核对策略组、当前选择或目标项，未保存执行方案。请运行 inspect 检查。");
           return;
@@ -623,10 +660,12 @@
     function position(name, items) {
       if (!name || typeof name !== "string" || !items) return "";
       var index = items.indexOf(name);
+      if (index >= 0 && !uniquePolicy(items, name)) return "（重名）";
       if (index >= 0) return "（第 " + (index + 1) + " 项）";
       for (var i = 0; i < items.length; i++) {
         if (typeof items[i] === "string" && trim(items[i]) === trim(name)) return "（首尾空白差异，第 " + (i + 1) + " 项）";
       }
+      if (items.indexOf(null) >= 0) return "（部分名称未解析）";
       return builtins.indexOf(name) >= 0 ? "（列表外，属于内置节点）" : "（列表外）";
     }
     var lines = [];
@@ -637,13 +676,24 @@
       if (items) {
         var index = row.selected ? items.indexOf(row.selected) : -1;
         status = items.length + " 项，" + (index >= 0 ? "已选第 " + (index + 1) + " 项" :
-          (row.selected ? "已选项不在列表中" : "未读到已选项"));
+          (items.indexOf(null) >= 0 ? "部分名称未解析" : (row.selected ? "已选项不在列表中" : "未读到已选项")));
+        if (index >= 0 && !uniquePolicy(items, row.selected)) status = items.length + " 项，已选名称重复";
       }
       lines.push("组 " + (i + 1) + "：" + status + " · " + label(row.group));
       lines.push("getSelectedPolicy → " + label(row.selected) + position(row.selected, items));
       var comparison = row.mapped && row.selected ? (row.mapped === row.selected ? "，一致" : "，不一致") : "";
       lines.push("policy_select → " + label(row.mapped) + position(row.mapped, items) + comparison);
-      if (items) lines.push("getSubPolicies → " + items.map(label).join("、"));
+      if (items) {
+        var keys = Object.keys(row.fields);
+        if (keys.length) {
+          var shape = keys.sort().map(function (key) { return key + ":" + row.fields[key]; });
+          lines.push("object 字段：" + shape.join("、"));
+          lines.push(row.field ? "名称字段：" + row.field : "名称字段未确认");
+        }
+        lines.push("getSubPolicies → " + items.map(function (name) {
+          return name === null ? "[未解析]" : label(name);
+        }).join("、"));
+      }
     });
     var extra = Object.keys(map).filter(function (key) { return groups.indexOf(key) < 0; });
     if (extra.length) lines.push("仅映射中出现的键：" + extra.length + " 项");
@@ -752,17 +802,16 @@
       }
       try {
         $config.getSubPolicies(item.group, function (raw) {
-          var options = [];
-          try { options = raw ? JSON.parse(raw) : []; } catch (e) { options = []; }
           var previous = pending.expected_policies && pending.expected_policies[item.group];
-          if (!previous || !Array.isArray(options) || options.indexOf(previous) < 0 ||
+          var parsed = parsePolicies(raw, previous);
+          if (!previous || !parsed || !uniquePolicy(parsed.items, previous) ||
               (config.policy_select && Object.prototype.hasOwnProperty.call(config.policy_select, item.group) &&
                config.policy_select[item.group] !== previous)) {
             fail("无法核对原选择，请重新生成方案。");
             return;
           }
-          if (options.indexOf(item.policy) < 0) {
-            fail("策略组「" + item.group + "」中不存在选项「" + item.policy + "」。");
+          if (!uniquePolicy(parsed.items, item.policy)) {
+            fail("策略组「" + item.group + "」中无法唯一确认选项「" + item.policy + "」。");
             return;
           }
           index++;
