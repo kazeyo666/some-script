@@ -1,11 +1,11 @@
-# Loon AI Assistant v0.3.1
+# Loon AI Assistant v0.3.2
 
 在 Loon 中手动调用用户指定的 OpenAI 兼容 Chat Completions 服务。无需自建后端。当前为 本机配置检查验证版，通过了 Node.js 模拟测试，尚待 Loon 真机验收。
 
 ## 安装与升级
 
 1. 在 Loon 插件中添加 [LPX 订阅](https://raw.githubusercontent.com/kazeyo666/some-script/main/loon/Loon-AI-Assistant.lpx)。也可以解压交付 ZIP 后导入 `Loon-AI-Assistant.lpx`。如已订阅同仓库 main 的 [旧 .plugin 地址](https://raw.githubusercontent.com/kazeyo666/some-script/main/loon/loon-ai-assistant.plugin)，更新即可。两者内容一致，只启用一个。固定旧提交的订阅需要换成 main。
-2. 确认名称为 **Loon AI Assistant v0.3.1**。两个入口都按提交号下载同一份 JS，首次加载需要能访问 jsDelivr。ZIP 内含脚本源码，`loon-ai-assistant.txt` 与 JS 相同，不能当插件安装。不要把整个 ZIP 当作 LPX。
+2. 确认名称为 **Loon AI Assistant v0.3.2**。两个入口都按提交号下载同一份 JS，首次加载需要能访问 jsDelivr。ZIP 内含脚本源码，`loon-ai-assistant.txt` 与 JS 相同，不能当插件安装。不要把整个 ZIP 当作 LPX。
 3. 确认 API 地址属于你信任的服务商，再填密钥、模型并保存。升级后重新检查参数，旧 action 不再参与调度。先用测试配置操作，避免与旧插件同时使用共享历史和待确认方案。
 4. 在仪表的所有节点中长按节点，查找「AI 工具」和「AI 对话」。入口位置、显示和重复 URL 加载行为需真机核对。保存参数本身不会发请求。
 
@@ -13,7 +13,7 @@
 
 在插件参数中把「工具操作」设为 inspect，保存后到「仪表 → 所有节点」长按一个节点，选择「AI 工具」。不需要模型或密钥，不调用 AI，不读写历史和待确认方案。
 
-- 报告生成后，点「点击复制完整检查报告」这条 Loon 通知，再到目标应用粘贴。若没看到横幅，请查看通知中心，并在系统设置中允许 Loon 通知后重新运行。通知不可用时仍可查看弹窗。
+- 看到「已请求 5 秒后通知」时立即回到主屏幕，约 5 秒后点「点击复制完整检查报告」这条 Loon 通知，再到目标应用粘贴。若没看到横幅，请查看通知中心，并核对 Loon 内部通知设置和 iOS 横幅设置。调用成功不保证系统显示通知。通知不可用时仍可查看弹窗。
 - 报告列出 getConfig 返回的顶层字段。array(8) 表示 8 个数组元素，object(3) 表示 3 个直接子字段。只显示类型、数量和可识别的运行模式，不展开原始内容。
 - 按 all_policy_groups 的顺序检查前 80 组。组号与选项从 1 开始，不显示组名或节点名。5 秒后未返回的组标为超时。读取失败与成功返回空列表分开显示。
 - 字段缺失只说明这次调用没有返回该字段。不能据此断言配置里没有对应规则。此版没有扩充发送给 AI 的配置摘要。分享截图前请先检查字段名称。
