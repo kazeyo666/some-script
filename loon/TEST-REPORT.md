@@ -1,8 +1,14 @@
-# v0.2.0 验证报告
+# v0.3.0 验证报告
 
 **范围为 Node.js v22.22.1 的 VM 模拟和静态检查。没有接入真实 Loon、真实密钥或模型服务。**
 
-## 对照实验
+## inspect 验证
+
+在 0.2.0 基线上原有 25 项通过，新增 3 项失败。接入 inspect 后 28 项全部通过。Mock 验证了不发送 HTTP、不改变配置和持久化内容、不展示原始值、区分空对象与失败、异常分组隔离、超时后忽略迟到回调。计时器由测试手动触发，未实测设备耗时。
+
+真机待验收：选择 inspect 后运行「AI 工具」，核对字段类型、策略组数量和已选位置。检查 5 秒超时、结果展示长度及不同 Loon build 的返回格式。报告依据 [Loon Script API](https://nsloon.app/docs/Script/script_api/) 的 getConfig、getSelectedPolicy、getSubPolicies、setTimeout 和 Generic 返回对象约定。
+
+## 0.2.0 对照实验
 
 仓库基线 72e1604 仅有 .plugin 和 JS，未提供另一个双入口 LPX。基线首批 15 项中 5 项通过，10 项失败，其中包含新需求和缺失的发行文件。基线和修复版均以 mock 作为模型名。在 $httpClient.post 的 options.body 边界捕获字符串，分别使用空消息、hello、带中文及分隔符的消息和 7000 字符消息。两个版本的四次调用均逐字节等于下列内容，无尾随换行。
 
@@ -37,7 +43,7 @@ SHA-256 为 `020732b9fb70992a48dee8cf651a96828c64970c92287b3e0128b8e96e886600`�
 
 ## 最终模拟结果
 
-运行 `node tests/p0.test.js`，25 项通过，0 项失败。以下为测试程序输出摘录。
+运行 `node tests/p0.test.js`，28 项通过，0 项失败。以下为测试程序输出摘录。
 
 ```text
 ok 1 - Test body identical for empty, nonempty, delimiter and long Message
@@ -65,7 +71,10 @@ ok 22 - endpoint forms and request defaults, no authentication over plaintext
 ok 23 - disabled chat and missing target perform no operations
 ok 24 - all operations isolated at manifest boundary and script URL pinned
 ok 25 - async callbacks complete exactly once
-# tests 25
-# pass 25
+ok 26 - inspect reports structure and group counts locally, with no credentials or names
+ok 27 - inspect distinguishes API failure, empty object, and per-group failure
+ok 28 - inspect handles missing and late callbacks without double completion
+# tests 28
+# pass 28
 # fail 0
 ```
