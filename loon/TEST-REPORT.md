@@ -1,6 +1,12 @@
-# v0.3.5 验证报告
+# v0.4.0 验证报告
 
 **范围为 Node.js v22.22.1 的 VM 模拟和静态检查。没有接入真实 Loon、真实密钥或模型服务。**
+
+## 0.4.0 聊天与复制
+
+新增 7 项模拟测试。核对弹窗和复制内容、通知正文隐私、片段与全文分离、无网络的历史回顾与清理、只读提问与现有方案隔离、通知异常、长回复预览和纯文本降级。三条 Generic 入口引用同一脚本版本。
+
+真机待验收：保存后重新检查插件消息栏、中文选项和三个入口。验证最近对话跨入口读取历史，普通回复的即时通知与点击复制，含配置回复的两条通知是否均可见，以及长消息的实际粘贴长度。操作系统可能折叠通知。
 
 ## 0.3.4 对象型子策略
 
@@ -59,11 +65,11 @@ SHA-256 为 `020732b9fb70992a48dee8cf651a96828c64970c92287b3e0128b8e96e886600`�
 
 ## 最终模拟结果
 
-运行 `node tests/p0.test.js`，39 项通过，0 项失败。以下为测试程序输出摘录。
+运行 `node tests/p0.test.js`，46 项通过，0 项失败。以下为测试程序输出摘录。
 
 ```text
 ok 1 - Test body identical for empty, nonempty, delimiter and long Message
-ok 2 - two Generic entries with disjoint selectors
+ok 2 - two object-argument entries with disjoint selectors and one local history entry
 ok 3 - ops never accesses Message, logs only safe diagnostics
 ok 4 - ambiguous and unknown actions fail closed
 ok 5 - diagnose GET, selected node, explicit endpoint and timeouts
@@ -101,7 +107,14 @@ ok 36 - chat excludes private links, SSID aliases, raw proxy definitions and cre
 ok 37 - 11 object policies use the field matching both selection sources, with no object payloads
 ok 38 - unknown or ambiguous policy fields are reported without guessing or exposing values
 ok 39 - object target disappearing or duplicated before apply blocks mutation
-# tests 39
-# pass 39
+ok 40 - chat popup copies the whole sanitized answer immediately without exposing text on lock screen
+ok 41 - config and complete reply have separate clipboard actions, confirmation stays manual
+ok 42 - recent conversation opens locally, newest first, copying only latest reply
+ok 43 - quick questions ignore Message and cannot stage edits or overwrite pending actions
+ok 44 - chat notification failure keeps popup and never resends a request
+ok 45 - history labels old actions as historical and retains a readable long-answer preview
+ok 46 - plain reply is copyable and cannot be mistaken for an executable plan
+# tests 46
+# pass 46
 # fail 0
 ```
