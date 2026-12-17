@@ -10,8 +10,9 @@
 # 参数:
 #   -u, --user <USER>         指定目标用户（默认当前用户）
 #   -k, --url <URL>           自定义公钥 URL（默认拉取本仓库 ssh_key/id_rsa.pub，失败自动切镜像/兜底）
-#   -d, --disable-password    直接禁用 SSH 密码登录（跳过交互询问）
-#   -p, --keep-password       保留 SSH 密码登录（跳过交互询问）
+#   -d, --disable-password    确认已用密钥登录后，全局禁用 SSH 密码登录
+#   -p, --keep-password       保持当前密码认证设置（跳过交互询问）
+#   --allow-root              允许原本被禁止的 root 使用密钥登录（仅限目标为 root）
 #   --no-sshd                 仅写入 authorized_keys，不改动 sshd 配置
 #   -h, --help                显示帮助信息
 
@@ -25,6 +26,8 @@ https://fastly.jsdelivr.net/gh/kazeyo666/some-script@main/ssh_key/id_rsa.pub
 # 断网或受限 NAT 环境的内置兜底公钥（与 ssh_key/id_rsa.pub 同步）
 EMBEDDED_FALLBACK_KEY="ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQDyawXd6cv+Cp6BvHDmnP4y4K1pSAiu80Uk6aT18o3Xj2/wVo/flPVTVRDbn7GFM6KLy0gaXhCAmjzU3dcI3hGVAsRh1hkSlZw4mFn7r180m2TwsHlO2mnPkSxe16cjvSRL3q2F9Xp8AYkwA8gyj7ivrpICSNNsrWHyRIz9L+jwEv7vUXgNM7tiftrEGiut1NUFR1Yo/ljNskXC/jCoB4j5znWdci5mGB8CzrjZHuSAzVLRKQfYBWWBmhzF+xjT/oLf14sCxRieyE+oYy07jy6tkUDqTCv871JIEvNG9ikJyarLAvu1/jLV7Yyp58vvHUYwar6BUC3yNWXLzAGyU8S4kljA1MJuEMflTeozw7K/mEz45lFA4YFm2r+i4/48iR4wnh1PoUzTAnpROPf2VdQ9AwJoeRGADN6OhmcK3xUJqdMoRuOSzEdpvCWTT4juSmka+w1P8eIPJ2/DZwH5J0hlKepGmHLV+IZhTB3HjAn0jOoIaxiZtDv3AW9TJLfk3HE="
 
+DEFAULT_FP="SHA256:K5+FE2YlGJLTnU4+MLdRmPlt28zNfrSP+QgZmEXM4Ek"
+ALLOW_ROOT=0
 KEY_URL="$DEFAULT_KEY_URL"
 CUSTOM_URL=0
 TARGET_USER=""
@@ -43,8 +46,9 @@ usage() {
 选项:
   -u, --user <USER>         指定目标用户（默认当前用户）
   -k, --url <URL>           自定义公钥 URL（默认: $DEFAULT_KEY_URL）
-  -d, --disable-password    直接禁用 SSH 密码登录（跳过交互确认）
-  -p, --keep-password       保留 SSH 密码登录（跳过交互确认，默认行为）
+  -d, --disable-password    确认已用密钥登录后，全局禁用 SSH 密码登录（跳过询问）
+  -p, --keep-password       保持当前密码认证设置（跳过交互确认，默认行为）
+  --allow-root              允许原本被禁止的 root 使用密钥登录（仅限目标为 root）
   --no-sshd                 仅写入 authorized_keys，不改动 sshd 配置
   -h, --help                显示本帮助
 EOF
@@ -69,6 +73,10 @@ while [ "$#" -gt 0 ]; do
             ;;
         -p|--keep-password)
             DISABLE_PASSWORD=0
+            shift
+            ;;
+        --allow-root)
+            ALLOW_ROOT=1
             shift
             ;;
         --no-sshd)
@@ -105,14 +113,16 @@ if [ -z "$TARGET_USER" ]; then
     TARGET_USER="$CURRENT_USER"
 fi
 
-make_temp_file() {
-    if command -v mktemp >/dev/null 2>&1; then
-        mktemp 2>/dev/null && return 0
+if [ "$ALLOW_ROOT" = 1 ] && [ "$TARGET_USER" != root ]; then
+    err "--allow-root 仅适用于 root"
+    exit 1
+fi
+if [ "$SKIP_SSHD" = 1 ] || ! has_root_priv; then
+    if [ "$DISABLE_PASSWORD" = 1 ] || [ "$ALLOW_ROOT" = 1 ]; then
+        err "修改登录策略需要 root 或免密 sudo，且不能与 --no-sshd 同用"
+        exit 1
     fi
-    tmp="/tmp/ssh_key_install.$$.$(date +%s 2>/dev/null || printf '0')"
-    : > "$tmp"
-    printf '%s\n' "$tmp"
-}
+fi
 
 resolve_user_home() {
     user="$1"
@@ -127,11 +137,6 @@ resolve_user_home() {
     fi
     [ -n "$entry" ] || return 1
     printf '%s\n' "$entry" | awk -F: '{print $6}'
-}
-
-resolve_user_group() {
-    user="$1"
-    id -gn "$user" 2>/dev/null || return 1
 }
 
 detect_os_name() {
@@ -149,9 +154,9 @@ detect_os_name() {
 fetch_url() {
     url="$1"
     if command -v curl >/dev/null 2>&1; then
-        curl -fsSL --connect-timeout 8 --max-time 20 "$url" 2>/dev/null
+        curl -fsSL --connect-timeout 8 --max-time 20 -- "$url" 2>/dev/null
     elif command -v wget >/dev/null 2>&1; then
-        wget -qO- -T 15 "$url" 2>/dev/null
+        wget -qO- -T 15 -- "$url" 2>/dev/null
     else
         return 127
     fi
@@ -169,7 +174,12 @@ is_valid_pubkey() {
             ;;
     esac
     [ -n "$key_body" ] || return 1
-    printf '%s' "$key_body" | grep -Eq '^[A-Za-z0-9+/=]{32,}$'
+    # 只校验实际将被 sshd 读取的类型和密钥，避免将注释中的公钥误判为有效。
+    details="$(printf '%s %s\n' "$key_type" "$key_body" | ssh-keygen -lf - 2>/dev/null)" || return 1
+    if [ "$CUSTOM_URL" = 0 ] && [ "$(printf '%s\n' "$details" | awk '{print $2}')" != "$DEFAULT_FP" ]; then
+        err "默认公钥指纹不匹配，拒绝安装"
+        return 1
+    fi
 }
 
 extract_valid_keys() {
@@ -240,7 +250,7 @@ ask_disable_password() {
         return 0
     fi
     if [ -r /dev/tty ] && sh -c ': < /dev/tty' 2>/dev/null; then
-        printf '\033[1;33m[?]\033[0m 是否移除 SSH 密码登录（仅允许密钥登录，默认 N 保留）？[y/N]: ' > /dev/tty
+        printf '\033[1;33m[?]\033[0m 请先在新窗口验证密钥登录。已验证并确认全局禁用密码和键盘交互认证吗（默认 N 不变）？[y/N]: ' > /dev/tty
         ans=""
         IFS= read -r ans < /dev/tty || true
         case "$ans" in
@@ -253,7 +263,7 @@ ask_disable_password() {
         esac
     else
         DISABLE_PASSWORD=0
-        info "未检测到交互终端，按默认 N 保留 SSH 密码登录（如需自动移除请加 -d 参数）"
+        info "未检测到交互终端，按默认 N 保持当前密码认证设置（如需自动移除请加 -d 参数）"
     fi
 }
 
@@ -272,83 +282,80 @@ OS_NAME="$(detect_os_name)"
 info "系统环境: $OS_NAME"
 info "目标用户: $TARGET_USER ($TARGET_HOME)"
 
-TMP_VALID="$(make_temp_file)"
-TMP_STAGE="$(make_temp_file)"
-trap 'rm -f "$TMP_VALID" "$TMP_STAGE"' EXIT HUP INT TERM
+umask 077
+command -v ssh-keygen >/dev/null 2>&1 || { err "需要 ssh-keygen 校验公钥"; exit 1; }
+TMP_FILE="$(mktemp)"
+trap 'rm -f "$TMP_FILE"' EXIT
+trap 'exit 1' HUP INT TERM
 
-if ! fetch_valid_keys "$TMP_VALID"; then
+if ! fetch_valid_keys "$TMP_FILE"; then
     err "未能获取到有效的 SSH 公钥，已中止（未做任何修改）"
     exit 1
 fi
 
-SSH_DIR="$TARGET_HOME/.ssh"
-AUTH_KEYS="$SSH_DIR/authorized_keys"
-
-# 跨用户写入时借助 root 权限
-USE_PRIV_FOR_KEYS=0
-if [ "$TARGET_USER" != "$CURRENT_USER" ] && [ -n "$SUDO" ]; then
-    USE_PRIV_FOR_KEYS=1
-fi
-
-run_key_cmd() {
-    if [ "$USE_PRIV_FOR_KEYS" -eq 1 ]; then
-        $SUDO "$@"
+# 文件操作始终以目标用户身份执行，避免 root 跟随用户控制的链接。
+install_keys() {
+    if [ "$TARGET_USER" = "$CURRENT_USER" ]; then
+        sh -s -- "$@"
+    elif [ -n "$SUDO" ]; then
+        sudo -n -u "$TARGET_USER" -- sh -s -- "$@"
+    elif command -v runuser >/dev/null 2>&1; then
+        runuser -u "$TARGET_USER" -- sh -s -- "$@"
     else
-        "$@"
+        su -s /bin/sh -c 'exec sh -s -- "$1" "$2"' "$TARGET_USER" sh "$@"
     fi
 }
 
+install_keys "$TARGET_HOME" "$(cat "$TMP_FILE")" <<'INSTALL_KEYS'
+set -eu
 umask 077
-run_key_cmd mkdir -p "$SSH_DIR"
-run_key_cmd chmod 700 "$SSH_DIR"
-run_key_cmd touch "$AUTH_KEYS"
-run_key_cmd chmod 600 "$AUTH_KEYS"
-
-# 将现有 authorized_keys 拷贝到临时文件处理，再回写（兼容非 root + sudo 跨用户场景）
-if [ "$USE_PRIV_FOR_KEYS" -eq 1 ]; then
-    $SUDO cat "$AUTH_KEYS" > "$TMP_STAGE"
-else
-    cat "$AUTH_KEYS" > "$TMP_STAGE"
+cd "$1"
+if [ -L .ssh ] || [ -L .ssh/authorized_keys ]; then
+    echo "拒绝写入符号链接" >&2
+    exit 1
+fi
+mkdir -p .ssh
+cd .ssh
+chmod 700 .
+stage="$(mktemp ./.authorized_keys.XXXXXXXX)"
+trap 'rm -f "$stage"' EXIT
+trap 'exit 1' HUP INT TERM
+if [ -e authorized_keys ]; then
+    [ -f authorized_keys ] || exit 1
+    cat authorized_keys > "$stage"
+    if [ -s "$stage" ] && [ -n "$(tail -c 1 "$stage")" ]; then
+        printf '\n' >> "$stage"
+    fi
 fi
 
-# 原文件非空且末尾缺少换行符时补换行，避免拼接破坏公钥
-if [ -s "$TMP_STAGE" ] && [ -n "$(tail -c 1 "$TMP_STAGE" 2>/dev/null || true)" ]; then
-    printf '\n' >> "$TMP_STAGE"
-fi
-
-ADDED_COUNT=0
-SKIPPED_COUNT=0
-
+added=0
+skipped=0
 while IFS= read -r pubkey; do
-    key_id="$(printf '%s\n' "$pubkey" | awk '{print $1 " " $2}')"
-    if awk -v target="$key_id" '$1 " " $2 == target {found=1; exit} END {exit !found}' "$TMP_STAGE"; then
-        SKIPPED_COUNT=$((SKIPPED_COUNT + 1))
+    body="$(printf '%s\n' "$pubkey" | awk '{print $2}')"
+    # 带 from=、command= 等选项的密钥也算已存在，不追加无约束副本。
+    if awk -v body="$body" '
+        /^[[:space:]]*#/ {next}
+        {for (i=2; i<=NF; i++) if ($i == body && $(i-1) ~ /^(ssh-|ecdsa-|sk-)/) {found=1; exit}}
+        END {exit !found}' "$stage"; then
+        skipped=$((skipped + 1))
     else
-        printf '%s\n' "$pubkey" >> "$TMP_STAGE"
-        ADDED_COUNT=$((ADDED_COUNT + 1))
+        printf '%s\n' "$pubkey" >> "$stage"
+        added=$((added + 1))
     fi
-done < "$TMP_VALID"
-
-if [ "$ADDED_COUNT" -gt 0 ]; then
-    if [ "$USE_PRIV_FOR_KEYS" -eq 1 ]; then
-        $SUDO sh -c 'cat "$1" > "$2"' _ "$TMP_STAGE" "$AUTH_KEYS"
-    else
-        cat "$TMP_STAGE" > "$AUTH_KEYS"
-    fi
+done <<KEYS
+$2
+KEYS
+if [ "$added" -gt 0 ]; then
+    chmod 600 "$stage"
+    mv -f "$stage" authorized_keys
+else
+    chmod 600 authorized_keys
 fi
-
-run_key_cmd chmod 600 "$AUTH_KEYS"
-
-if [ "$CURRENT_UID" -eq 0 ] || [ "$USE_PRIV_FOR_KEYS" -eq 1 ]; then
-    TARGET_GROUP="$(resolve_user_group "$TARGET_USER" || printf '%s' "$TARGET_USER")"
-    run_key_cmd chown -R "$TARGET_USER:$TARGET_GROUP" "$SSH_DIR"
-fi
-
 if command -v restorecon >/dev/null 2>&1; then
-    run_key_cmd restorecon -RF "$SSH_DIR" >/dev/null 2>&1 || true
+    restorecon . authorized_keys 2>/dev/null || true
 fi
-
-info "公钥注入完成: 新增 $ADDED_COUNT 条，已存在跳过 $SKIPPED_COUNT 条 ($AUTH_KEYS)"
+printf '公钥写入完成：新增 %s 条，跳过 %s 条\n' "$added" "$skipped"
+INSTALL_KEYS
 
 # ========================
 # sshd 配置与重载（兼容 systemd / ssh.socket / OpenRC / sysvinit / LXC & OpenVZ 容器）
@@ -374,17 +381,10 @@ find_sshd_bin() {
 dump_sshd_effective_config() {
     sshd_bin="$1"
     user_ctx="$2"
-    out=""
-    if out="$(run_root "$sshd_bin" -T 2>/dev/null)"; then
-        printf '%s\n' "$out"
-        return 0
-    fi
-    # 兼容包含 Match 块的老版 OpenSSH（如 CentOS 7 / Debian 9）
-    if out="$(run_root "$sshd_bin" -T -C "user=${user_ctx},host=localhost,addr=127.0.0.1" 2>/dev/null)"; then
-        printf '%s\n' "$out"
-        return 0
-    fi
-    return 1
+    addr="${SSH_CONNECTION:-}"
+    addr="${addr%% *}"
+    addr="${addr:-127.0.0.1}"
+    run_root "$sshd_bin" -T -C "user=${user_ctx},host=$addr,addr=$addr"
 }
 
 test_sshd_config() {
@@ -407,98 +407,49 @@ test_sshd_config() {
 }
 
 reload_sshd() {
-    # 仅在确实由 systemd 启动的宿主机/容器中使用 systemctl（避开 LXC/OpenVZ 误报）
     if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
-        if run_root systemctl is-active --quiet sshd.service 2>/dev/null; then
-            run_root systemctl reload sshd.service 2>/dev/null || run_root systemctl restart sshd.service
-            return 0
-        elif run_root systemctl is-active --quiet ssh.service 2>/dev/null; then
-            run_root systemctl reload ssh.service 2>/dev/null || run_root systemctl restart ssh.service
-            return 0
-        elif run_root systemctl is-active --quiet ssh.socket 2>/dev/null; then
-            # Ubuntu 22.10+ / 24.04 默认 socket activation，新连接自动加载最新 sshd_config
-            run_root systemctl reload-or-restart ssh.service 2>/dev/null || run_root systemctl daemon-reload 2>/dev/null || true
-            return 0
-        elif run_root systemctl is-enabled --quiet sshd.service 2>/dev/null; then
-            run_root systemctl restart sshd.service
-            return 0
-        elif run_root systemctl is-enabled --quiet ssh.service 2>/dev/null; then
-            run_root systemctl restart ssh.service
+        for unit in sshd.service ssh.service; do
+            if run_root systemctl is-active --quiet "$unit" 2>/dev/null; then
+                run_root systemctl reload "$unit"
+                return $?
+            fi
+        done
+        if run_root systemctl is-active --quiet ssh.socket 2>/dev/null; then
+            # 服务尚未启动，下一次连接才会读取配置。
+            info "ssh.socket 已激活，新连接将加载配置"
             return 0
         fi
+        return 1
     fi
 
-    # Alpine OpenRC
-    if command -v rc-service >/dev/null 2>&1; then
-        if run_root rc-service sshd status >/dev/null 2>&1; then
-            run_root rc-service sshd reload 2>/dev/null || run_root rc-service sshd restart
-            return 0
-        fi
+    if command -v rc-service >/dev/null 2>&1 && run_root rc-service sshd status >/dev/null 2>&1; then
+        run_root rc-service sshd reload
+        return $?
     fi
-
-    # SysV init (CentOS 6 / 老版 Debian / Ubuntu / OpenVZ)
     if command -v service >/dev/null 2>&1; then
-        if run_root service sshd reload 2>/dev/null || run_root service ssh reload 2>/dev/null || \
-           run_root service sshd restart 2>/dev/null || run_root service ssh restart 2>/dev/null; then
-            return 0
+        run_root service sshd reload 2>/dev/null || run_root service ssh reload
+        return $?
+    fi
+    for init in /etc/init.d/sshd /etc/init.d/ssh; do
+        if [ -x "$init" ]; then
+            run_root "$init" reload
+            return $?
         fi
-    fi
-
-    if [ -x /etc/init.d/sshd ]; then
-        run_root /etc/init.d/sshd reload 2>/dev/null || run_root /etc/init.d/sshd restart
-        return 0
-    elif [ -x /etc/init.d/ssh ]; then
-        run_root /etc/init.d/ssh reload 2>/dev/null || run_root /etc/init.d/ssh restart
-        return 0
-    fi
+    done
 
     # 极简容器/NAT 机兜底：仅向主 sshd PID 发 HUP，绝不误杀当前会话子进程
     for pid_file in /run/sshd.pid /var/run/sshd.pid; do
         if [ -r "$pid_file" ]; then
             sshd_pid="$(cat "$pid_file" 2>/dev/null || true)"
-            if [ -n "$sshd_pid" ] && run_root kill -0 "$sshd_pid" 2>/dev/null; then
+            case "$sshd_pid" in ""|*[!0-9]*|0|1) continue ;; esac
+            if [ "$(cat "/proc/$sshd_pid/comm" 2>/dev/null)" = sshd ]; then
                 run_root kill -HUP "$sshd_pid"
-                return 0
+                return $?
             fi
         fi
     done
 
     return 1
-}
-
-set_sshd_option_in_file() {
-    file="$1"
-    key="$2"
-    val="$3"
-    tmp_edit="$(make_temp_file)"
-
-    if run_root grep -Eq "^[[:space:]]*#?[[:space:]]*${key}[[:space:]]+" "$file"; then
-        # 仅替换首个匹配项（OpenSSH 遵循 first-match-wins），并注释后续同名激活项
-        run_root awk -v k="$key" -v v="$val" '
-            BEGIN { replaced = 0 }
-            $0 ~ "^[[:space:]]*#?[[:space:]]*" k "[[:space:]]+" {
-                if (!replaced) {
-                    print k " " v
-                    replaced = 1
-                } else if ($0 ~ "^[[:space:]]*" k "[[:space:]]+") {
-                    print "# " $0
-                } else {
-                    print $0
-                }
-                next
-            }
-            { print $0 }
-        ' "$file" > "$tmp_edit"
-    else
-        # 插入到文件顶部，避免落入末尾可能存在的 Match 块
-        {
-            printf '%s %s\n' "$key" "$val"
-            run_root cat "$file"
-        } > "$tmp_edit"
-    fi
-
-    run_root cp "$tmp_edit" "$file"
-    rm -f "$tmp_edit"
 }
 
 detect_ssh_ports() {
@@ -564,152 +515,138 @@ print_connection_hints() {
     fi
 }
 
-configure_sshd() {
-    SSHD_CONFIG="/etc/ssh/sshd_config"
-    if [ ! -f "$SSHD_CONFIG" ]; then
-        if [ -d /etc/dropbear ]; then
-            warn "检测到 Dropbear SSH 环境（无 $SSHD_CONFIG）；公钥已写入 $AUTH_KEYS，Dropbear 如需使用请同步至 /etc/dropbear/authorized_keys"
-        else
-            warn "未找到 $SSHD_CONFIG，跳过 sshd 配置"
-        fi
-        return 0
-    fi
-
-    SSHD_BIN="$(find_sshd_bin || true)"
-    if [ -z "$SSHD_BIN" ]; then
-        warn "未找到 sshd 可执行文件，跳过 sshd 配置"
-        return 0
-    fi
-
-    EFFECTIVE_BEFORE="$(dump_sshd_effective_config "$SSHD_BIN" "$TARGET_USER" || true)"
-
-    # 检查是否支持 KbdInteractiveAuthentication（OpenSSH 8.7+）
-    SUPPORTS_KBD=0
-    if [ -n "$EFFECTIVE_BEFORE" ] && printf '%s\n' "$EFFECTIVE_BEFORE" | grep -qi '^kbdinteractiveauthentication '; then
-        SUPPORTS_KBD=1
-    fi
-
-    # 若目标用户为 root 且当前显式禁止了 root 登录，自动允许 root 密钥登录（without-password 兼容 OpenSSH 5.3 ~ 9.x）
-    FIX_ROOT_LOGIN=0
-    if [ "$TARGET_USER" = "root" ] && [ -n "$EFFECTIVE_BEFORE" ]; then
-        if printf '%s\n' "$EFFECTIVE_BEFORE" | grep -qi '^permitrootlogin no$'; then
-            FIX_ROOT_LOGIN=1
-        fi
-    fi
-
-    # 优先判断 sshd_config 是否在首条有效指令处 Include /etc/ssh/sshd_config.d/*.conf
-    USE_DROPIN=0
-    DROPIN_DIR="/etc/ssh/sshd_config.d"
-    DROPIN_FILE="$DROPIN_DIR/00-ssh-key-login.conf"
-    if [ -d "$DROPIN_DIR" ] && run_root grep -Eq '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/\*\.conf' "$SSHD_CONFIG"; then
-        first_line="$(run_root awk '/^[[:space:]]*$/ || /^[[:space:]]*#/ {next} {print; exit}' "$SSHD_CONFIG")"
-        case "$first_line" in
-            Include*"/etc/ssh/sshd_config.d/*.conf"*)
-                USE_DROPIN=1
-                ;;
-        esac
-    fi
-
-    if [ "$USE_DROPIN" -eq 1 ]; then
-        BACKUP_FILE=""
-        if [ -f "$DROPIN_FILE" ]; then
-            BACKUP_FILE="${DROPIN_FILE}.bak.$(date +%Y%m%d%H%M%S)"
-            run_root cp -p "$DROPIN_FILE" "$BACKUP_FILE"
-        fi
-
-        TMP_DROPIN="$(make_temp_file)"
-        {
-            printf '# Managed by some-script/ssh_key/install.sh\n'
-            printf 'PubkeyAuthentication yes\n'
-            if [ "$FIX_ROOT_LOGIN" -eq 1 ]; then
-                printf 'PermitRootLogin without-password\n'
-            fi
-            if [ "$DISABLE_PASSWORD" -eq 1 ]; then
-                printf 'PasswordAuthentication no\n'
-                if [ "$SUPPORTS_KBD" -eq 1 ]; then
-                    printf 'KbdInteractiveAuthentication no\n'
-                else
-                    printf 'ChallengeResponseAuthentication no\n'
-                fi
-            fi
-        } > "$TMP_DROPIN"
-
-        run_root cp "$TMP_DROPIN" "$DROPIN_FILE"
-        rm -f "$TMP_DROPIN"
-        run_root chmod 600 "$DROPIN_FILE"
-
-        if ! test_sshd_config "$SSHD_BIN"; then
-            err "sshd 配置校验失败，正在回滚 $DROPIN_FILE"
-            if [ -n "$BACKUP_FILE" ]; then
-                run_root mv "$BACKUP_FILE" "$DROPIN_FILE"
-            else
-                run_root rm -f "$DROPIN_FILE"
-            fi
-            exit 1
-        fi
-        [ -n "$BACKUP_FILE" ] && run_root rm -f "$BACKUP_FILE"
-        info "已写入 sshd 配置: $DROPIN_FILE"
-    else
-        BACKUP_FILE="${SSHD_CONFIG}.bak.$(date +%Y%m%d%H%M%S)"
-        run_root cp -p "$SSHD_CONFIG" "$BACKUP_FILE"
-
-        set_sshd_option_in_file "$SSHD_CONFIG" "PubkeyAuthentication" "yes"
-        if [ "$FIX_ROOT_LOGIN" -eq 1 ]; then
-            set_sshd_option_in_file "$SSHD_CONFIG" "PermitRootLogin" "without-password"
-        fi
-        if [ "$DISABLE_PASSWORD" -eq 1 ]; then
-            set_sshd_option_in_file "$SSHD_CONFIG" "PasswordAuthentication" "no"
-            if [ "$SUPPORTS_KBD" -eq 1 ]; then
-                set_sshd_option_in_file "$SSHD_CONFIG" "KbdInteractiveAuthentication" "no"
-            else
-                set_sshd_option_in_file "$SSHD_CONFIG" "ChallengeResponseAuthentication" "no"
-            fi
-        fi
-
-        if ! test_sshd_config "$SSHD_BIN"; then
-            err "sshd 配置校验失败，正在回滚 $SSHD_CONFIG"
-            run_root mv "$BACKUP_FILE" "$SSHD_CONFIG"
-            exit 1
-        fi
-        info "已更新 $SSHD_CONFIG（原备份: $BACKUP_FILE）"
-    fi
-
-    if [ "$FIX_ROOT_LOGIN" -eq 1 ]; then
-        info "检测到目标用户为 root 且原配置禁止 root 登录，已调整为 PermitRootLogin without-password（仅允许密钥）"
-    fi
-
-    if reload_sshd; then
-        info "sshd 已重载生效"
-    else
-        warn "未能自动重载 sshd，请手动执行重启/重载命令（如 systemctl reload sshd / service ssh reload / rc-service sshd reload）"
-    fi
-
-    EFFECTIVE_AFTER="$(dump_sshd_effective_config "$SSHD_BIN" "$TARGET_USER" || true)"
-    if [ -n "$EFFECTIVE_AFTER" ]; then
-        eff_pub="$(printf '%s\n' "$EFFECTIVE_AFTER" | awk '$1 == "pubkeyauthentication" {print $2; exit}')"
-        eff_pwd="$(printf '%s\n' "$EFFECTIVE_AFTER" | awk '$1 == "passwordauthentication" {print $2; exit}')"
-        info "当前 sshd 生效状态: PubkeyAuthentication=${eff_pub:-unknown}, PasswordAuthentication=${eff_pwd:-unknown}"
-        if [ "$DISABLE_PASSWORD" -eq 1 ] && [ "${eff_pwd:-}" = "yes" ]; then
-            warn "检测到 PasswordAuthentication 实际仍为 yes，可能被其他高优先级配置覆盖，请检查 /etc/ssh/sshd_config.d/ 及 $SSHD_CONFIG"
-        fi
-    fi
-
-    print_connection_hints "$SSHD_CONFIG" "$EFFECTIVE_AFTER"
+check_login_policy() {
+    effective="$(dump_sshd_effective_config "$SSHD_BIN" "$TARGET_USER")" || return 1
+    printf '%s\n' "$effective" | awk -v disable="$DISABLE_PASSWORD" -v root="$TARGET_USER" -v home="$TARGET_HOME" '
+        $1=="pubkeyauthentication" {pub=$2}
+        $1=="passwordauthentication" {pwd=$2}
+        $1=="kbdinteractiveauthentication" || $1=="challengeresponseauthentication" {kbd=$2}
+        $1=="permitrootlogin" {permit=$2}
+        $1=="authorizedkeysfile" {
+            for (i=2; i<=NF; i++)
+                if ($i==".ssh/authorized_keys" || $i=="%h/.ssh/authorized_keys" || $i==home "/.ssh/authorized_keys") path=1
+        }
+        $1=="authenticationmethods" {
+            for (i=2; i<=NF; i++) if ($i=="any" || $i=="publickey") single=1
+        }
+        END {
+            if (pub!="yes" || !path || (root=="root" && (permit=="no" || permit=="forced-commands-only"))) exit 1
+            if (disable && (pwd!="no" || kbd!="no" || !single)) exit 1
+        }'
 }
 
-if [ "$SKIP_SSHD" -eq 1 ]; then
-    info "已指定 --no-sshd，跳过 sshd 配置"
-elif ! has_root_priv; then
-    if [ "$DISABLE_PASSWORD" = "1" ]; then
-        warn "当前非 root 且无免密 sudo，无法修改 sshd 配置以禁用密码登录；请使用 sudo 重新运行"
+rollback_config() {
+    if [ -n "$backup" ]; then
+        run_root mv -f "$backup" "$dest" || { err "回滚失败，备份位于 $backup"; return 1; }
     else
-        info "当前非 root 且无免密 sudo，已跳过 sshd 配置（公钥已注入；如需修改/禁用密码登录请用 sudo 重新运行）"
+        run_root rm -f "$dest" || return 1
     fi
+    err "已撤销对 $dest 的修改"
+}
+
+configure_sshd() {
+    SSHD_CONFIG="/etc/ssh/sshd_config"
+    SSHD_BIN="$(find_sshd_bin || true)"
+    if [ ! -f "$SSHD_CONFIG" ] || [ -z "$SSHD_BIN" ]; then
+        warn "未找到 OpenSSH 服务或配置，仅写入了公钥"
+        if [ "$DISABLE_PASSWORD" = 1 ] || [ "$ALLOW_ROOT" = 1 ]; then exit 1; fi
+        return 0
+    fi
+
+    test_sshd_config "$SSHD_BIN"
+    before="$(dump_sshd_effective_config "$SSHD_BIN" "$TARGET_USER")"
+    if [ "$TARGET_USER" = root ] && printf '%s\n' "$before" | grep -q '^permitrootlogin no$'; then
+        if [ "$ALLOW_ROOT" != 1 ]; then
+            err "当前禁止 root 登录，已保留原策略。若确认允许 root 密钥登录，请加 --allow-root"
+            exit 1
+        fi
+        enable_root=1
+    else
+        enable_root=0
+    fi
+
+    dest="$SSHD_CONFIG"
+    first="$(run_root awk 'NF && $1 !~ /^#/ {print $1, $2; exit}' "$SSHD_CONFIG")"
+    if [ "$first" = 'Include /etc/ssh/sshd_config.d/*.conf' ] && [ -d /etc/ssh/sshd_config.d ]; then
+        dest="/etc/ssh/sshd_config.d/00-ssh-key-login.conf"
+    fi
+    if run_root test -L "$dest"; then
+        err "拒绝覆盖符号链接 $dest"
+        exit 1
+    fi
+
+    # 只在全局配置开头添加缺少的策略。保留此前的配置及所有 Match 块。
+    marker='# Managed by some-script/ssh_key/install.sh'
+    options="PubkeyAuthentication yes"
+    if [ "$enable_root" = 1 ]; then
+        options="$options
+PermitRootLogin without-password"
+    fi
+    if [ "$DISABLE_PASSWORD" = 1 ]; then
+        kbd=ChallengeResponseAuthentication
+        if printf '%s\n' "$before" | grep -q '^kbdinteractiveauthentication '; then
+            kbd=KbdInteractiveAuthentication
+        fi
+        options="$options
+PasswordAuthentication no
+$kbd no"
+    fi
+
+    backup=""
+    if run_root test -f "$dest"; then
+        backup="$(run_root mktemp "$dest.bak.XXXXXXXX")"
+        run_root cp -p "$dest" "$backup"
+    fi
+    tmp="$(run_root mktemp "$dest.tmp.XXXXXXXX")"
+    trap 'run_root rm -f "$tmp"; rm -f "$TMP_FILE"' EXIT
+    # 复用旧版脚本生成的开头，保留之前设置的禁用密码和 root 登录策略。
+    if [ -n "$backup" ]; then
+        run_root cp -p "$backup" "$tmp"
+    fi
+    run_root awk -v marker="$marker" -v options="$options" '
+        function emit( i) {
+            if (!header) return
+            print marker
+            for (i=1; i<=n; i++) if (!seen[lines[i]]) print lines[i]
+            printf "%s", saved
+            header=0
+        }
+        BEGIN {n=split(options, lines, "\n"); header=1}
+        NR==1 && $0==marker {next}
+        header && /^(PubkeyAuthentication yes|PermitRootLogin without-password|PasswordAuthentication no|KbdInteractiveAuthentication no|ChallengeResponseAuthentication no)$/ {
+            seen[$0]=1; saved=saved $0 "\n"; next
+        }
+        {emit(); print}
+        END {emit()}' "${backup:-/dev/null}" > "$TMP_FILE"
+    run_root sh -c 'cat > "$1"' _ "$tmp" < "$TMP_FILE"
+    run_root mv -f "$tmp" "$dest"
+    if command -v restorecon >/dev/null 2>&1; then
+        run_root restorecon "$dest" 2>/dev/null || true
+    fi
+    trap 'rollback_config; exit 1' HUP INT TERM
+    if ! test_sshd_config "$SSHD_BIN" || ! check_login_policy; then
+        err "配置校验失败，请检查 Match、认证方式和 AuthorizedKeysFile"
+        rollback_config
+        exit 1
+    fi
+    if ! reload_sshd; then
+        err "sshd 重载失败"
+        rollback_config
+        reload_sshd || err "旧配置已恢复到磁盘，无法确认服务状态，请保持当前会话并检查 sshd"
+        exit 1
+    fi
+    trap 'exit 1' HUP INT TERM
+    if [ -n "$backup" ]; then run_root rm -f "$backup"; fi
+    info "已验证目标用户 $TARGET_USER 的 sshd 配置：$dest"
+    print_connection_hints "$SSHD_CONFIG" "$effective"
+}
+
+if [ "$SKIP_SSHD" = 1 ] || ! has_root_priv; then
+    info "仅写入公钥，未修改 sshd 配置"
 else
     ask_disable_password
     configure_sshd
 fi
-
-if [ "$DISABLE_PASSWORD" = "1" ] && has_root_priv && [ "$SKIP_SSHD" -eq 0 ]; then
-    warn "已移除 SSH 密码登录！请保持当前终端不断开，另开新窗口确认密钥登录成功后再退出。"
+if [ "$DISABLE_PASSWORD" = 1 ]; then
+    warn "已配置禁用密码和键盘交互认证，请保持当前会话并另开窗口验证密钥登录。"
 fi
